@@ -7,7 +7,7 @@ use plx_machine::machine::{Measure, TextEdit};
 use crate::text_buffer::TextBuffer;
 use crate::{theme, Painter, Rect};
 
-struct Ask { title: String, copy: String, hint: String, text: TextBuffer }
+struct Ask { tag: String, title: String, copy: String, hint: String, text: TextBuffer }
 static ASK: Mutex<Option<Ask>> = Mutex::new(None);
 fn ask() -> std::sync::MutexGuard<'static, Option<Ask>> { ASK.lock().unwrap_or_else(std::sync::PoisonError::into_inner) }
 
@@ -16,13 +16,15 @@ const FIELD: Rect = Rect { x: 508.0, y: 292.0, w: 904.0, h: 80.0 };
 const SIZE: i32 = 32;
 
 /// Ask for a line; `text` is already in the box, `hint` shows in an empty one.
-pub fn open(title: &str, copy: &str, hint: &str, text: &str) {
-    *ask() = Some(Ask { title: title.into(), copy: copy.into(), hint: hint.into(), text: TextBuffer::new(text.to_owned(), usize::MAX) });
+pub fn open(title: &str, copy: &str, hint: &str, text: &str) { open_tagged("", title, copy, hint, text) }
+/// The same with a word of the asker's own, given back by [`close`]: empty is the subtitle search, else the activity commented on.
+pub fn open_tagged(tag: &str, title: &str, copy: &str, hint: &str, text: &str) {
+    *ask() = Some(Ask { tag: tag.into(), title: title.into(), copy: copy.into(), hint: hint.into(), text: TextBuffer::new(text.to_owned(), usize::MAX) });
 }
 pub fn on() -> bool { ask().is_some() }
 pub fn edit(edit: &TextEdit) { if let Some(ask) = &mut *ask() { ask.text.edit(edit) } }
-/// The box closes; what was in it.
-pub fn close() -> Option<String> { ask().take().map(|ask| ask.text.into_text().split_whitespace().collect::<Vec<_>>().join(" ")) }
+/// The box closes; the asker's word and what was in it.
+pub fn close() -> Option<(String, String)> { ask().take().map(|ask| (ask.tag, ask.text.into_text().split_whitespace().collect::<Vec<_>>().join(" "))) }
 
 pub fn draw(measure: &dyn Measure) {
     let ask = ask();
@@ -67,6 +69,6 @@ mod tests {
         open("a", "b", "c", "iron ");
         edit(&TextEdit::Commit(" man  3 ".into()));
         assert!(on());
-        assert_eq!((close().as_deref(), close()), (Some("iron man 3"), None));
+        assert_eq!((close(), close()), (Some((String::new(), "iron man 3".into())), None));
     }
 }

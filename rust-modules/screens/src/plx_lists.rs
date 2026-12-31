@@ -37,6 +37,8 @@ pub struct ListPage {
     list: List,
     title: String,
     copy: String,
+    /// The activity each row belongs to: its own line, then its comments'.
+    ids: Vec<String>,
     form: FormTable<RowId, u16, SettingsPage>,
     state: State,
     /// The answers it was built from: the title it is asked about may be said a frame after it opens.
@@ -68,23 +70,30 @@ fn edition_line(e: &Edition) -> String {
 
 pub(crate) fn edition_name(e: &Edition) -> String { if e.name.is_empty() { words::standard().to_owned() } else { e.name.clone() } }
 
-fn rows(list: List, title: &TitleSocial, me: &str) -> Form<RowId, u16, SettingsPage> {
+fn rows(list: List, title: &TitleSocial, me: &str) -> (Form<RowId, u16, SettingsPage>, Vec<String>) {
     let mut section = FormSection::new("");
+    let mut ids = Vec::new();
+    let day = |date: &str| plx_appkit::plx_social::local_day(date).map(|[y, m, d]| plx_ui::plx_look::title::words::date(&format!("{y}-{m:02}-{d:02}"))).unwrap_or_default();
     match list {
-        List::Activity => for (i, a) in title.activity.iter().enumerate() {
-            let day = plx_appkit::plx_social::local_day(&a.date).map(|[y, m, d]| plx_ui::plx_look::title::words::date(&format!("{y}-{m:02}-{d:02}"))).unwrap_or_default();
-            section = section.item(RowId(i as u16), RowKind::Button, i as u16, Row::new(who(&a.who, me)).detail(what(a)).value(day));
+        List::Activity => for a in &title.activity {
+            let lines = std::iter::once((who(&a.who, me), what(a), day(&a.date)))
+                .chain(a.comments.iter().map(|c| (format!("\u{21b3} {}", who(&c.who, me)), c.text.clone(), day(&c.date))));
+            for (name, line, when) in lines {
+                let i = ids.len() as u16;
+                ids.push(a.id.clone());
+                section = section.item(RowId(i), RowKind::Button, i, Row::new(name).detail(line).value(when));
+            }
         }
         List::Editions => for (i, e) in title.editions.iter().enumerate() {
             section = section.item(RowId(i as u16), RowKind::Button, i as u16, Row::new(edition_name(e)).detail(edition_line(e)).checked(e.rk == title.rk));
         }
     }
-    Form::new().section(section)
+    (Form::new().section(section), ids)
 }
 
 impl ListPage {
     pub fn new(entry: EntryId, list: List, social: &SocialView, me: &str) -> Self {
-        let mut page = ListPage { entry, list, title: String::new(), copy: String::new(), form: FormTable::page(super::registry::BAND), state: State { sel: RowId(0).key() }, revision: None };
+        let mut page = ListPage { entry, list, title: String::new(), copy: String::new(), ids: Vec::new(), form: FormTable::page(super::registry::BAND), state: State { sel: RowId(0).key() }, revision: None };
         page.load(social, me);
         page
     }
@@ -103,9 +112,18 @@ impl ListPage {
         self.revision = Some(social.revision);
         self.title = social.shown_title.clone();
         let Some(title) = social.shown() else { return true };
-        let first = match self.list { List::Activity => 0, List::Editions => title.editions.iter().position(|e| e.rk == title.rk).unwrap_or(0) as u16 };
-        self.copy = match self.list { List::Activity => words::activity_copy(&self.title), List::Editions => words::editions_copy(title.editions.len()) };
-        self.form.set(rows(self.list, title, me), Some(&RowId(first)));
+        let (form, ids) = rows(self.list, title, me);
+        // an answer while the list is up leaves the highlight where it was
+        let first = match self.list {
+            List::Activity => (self.state.sel.0.saturating_sub(1) as u16).min(ids.len().saturating_sub(1) as u16),
+            List::Editions => title.editions.iter().position(|e| e.rk == title.rk).unwrap_or(0) as u16,
+        };
+        self.copy = match self.list {
+            List::Activity => format!("{} {}", words::activity_copy(&self.title), if social.unposted.is_some() { words::not_posted() } else { words::press_to_comment() }),
+            List::Editions => words::editions_copy(title.editions.len()),
+        };
+        self.ids = ids;
+        self.form.set(form, Some(&RowId(first)));
         self.form.table.list_focused = true;
         self.state.sel = RowId(first).key();
         true
@@ -141,7 +159,15 @@ impl Machine<InnerHost> for ListPage {
             }
             ScreenEvent::Activate(key) => {
                 let Some(i) = form_activate(&self.form, *key, fx) else { return Handled::Yes };
-                let shown = cx.views.inputs.watch_party.social.shown();
+                let social = &cx.views.inputs.watch_party.social;
+                let shown = social.shown();
+                if self.list == List::Activity {
+                    if let Some(id) = self.ids.get(usize::from(i)).filter(|id| !id.is_empty()) {
+                        let draft = social.unposted.as_ref().filter(|(at, _)| at == id).map_or("", |(_, text)| text.as_str());
+                        plx_ui::plx_look::ask::open_tagged(id, words::add_comment(), words::friends_see(), words::add_comment(), draft);
+                    }
+                    return Handled::Yes;
+                }
                 if let (List::Editions, Some(title)) = (self.list, shown) {
                     if let Some(other) = title.editions.get(usize::from(i)).filter(|e| e.rk != title.rk) {
                         fx.push(Fx::App(AppFx::Content(ContentReq::Push(ContentArg::Detail { sid: title.sid, rk: other.rk.clone() }))));
@@ -177,7 +203,7 @@ mod tests {
 
     #[test]
     fn a_line_says_what_was_done() {
-        let a = Activity { who: "ana".into(), avatar: String::new(), did: Did::Reviewed, episode: Some((1, 3, "Pilot".into())), stars: 4.0, text: "So\ngood".into(), spoiler: false, date: String::new() };
+        let a = Activity { who: "ana".into(), avatar: String::new(), did: Did::Reviewed, episode: Some((1, 3, "Pilot".into())), stars: 4.0, text: "So\ngood".into(), spoiler: false, date: String::new(), id: String::new(), count: 0, comments: Vec::new() };
         let line = what(&a);
         assert!(line.starts_with("Reviewed") && line.contains("Pilot") && line.contains("★★★★☆") && line.ends_with("“So good”"), "{line}");
         assert!(what(&Activity { spoiler: true, ..a }).ends_with("Contains spoilers"));

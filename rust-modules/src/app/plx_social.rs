@@ -7,7 +7,7 @@ use std::sync::Arc;
 use plx_appkit::plx_social::{Edition, Me, Mine, Mirror, SocialReq, SocialView, TitleSocial};
 use plx_data::pms::{PmsMovie, KIND_MOVIE, KIND_SHOW};
 use plx_plex::plex::account::AccountClient;
-use plx_plex::plex::community::{Activity, Entry, Profile};
+use plx_plex::plex::community::{Activity, Comment, Entry, Profile};
 use plx_plex::plex::{GuidKind, ServerId};
 
 /// Title pages kept: a way back through a few of them asks nothing again.
@@ -31,6 +31,8 @@ pub(crate) struct Asker {
 enum Got {
     Activity(ServerId, String, Vec<Activity>),
     Editions(ServerId, String, Vec<Edition>),
+    /// The shown title's, the activity, the words, and whether Plex took them.
+    Commented(ServerId, String, String, String, bool),
     Profile(Option<Profile>),
     History(Option<(Vec<Mine>, Option<String>)>),
     Ratings(Vec<Mine>),
@@ -78,6 +80,12 @@ impl Social {
         match req {
             SocialReq::Title { sid, rk, guid, movie } => self.title(sid, rk, guid, movie, who),
             SocialReq::Show { sid, rk, title } => { (self.view.shown, self.view.shown_title) = (Some((sid, rk)), title); self.changed() }
+            SocialReq::Comment { id, text } => {
+                let (Some((sid, rk)), Some(account)) = (self.view.shown.clone(), who.account) else { return };
+                self.view.unposted = None;
+                self.work("plx-comment", move || { let ok = client(&account).add_comment(&id, &text); Some(Got::Commented(sid, rk, id, text, ok)) });
+                self.changed();
+            }
             SocialReq::Me => self.open(who),
             SocialReq::MoreHistory => self.read_on(who),
         }
@@ -160,7 +168,7 @@ impl Social {
     pub(crate) fn land(&mut self, mail: Mail, who: &Asker) {
         for (epoch, got) in mail.0 {
             // a title's answers are of the profile, not of one opening of its page
-            if epoch != self.epoch && !matches!(got, Got::Activity(..) | Got::Editions(..)) { continue }
+            if epoch != self.epoch && !matches!(got, Got::Activity(..) | Got::Editions(..) | Got::Commented(..)) { continue }
             self.take(got, who);
         }
     }
@@ -178,6 +186,11 @@ impl Social {
         match got {
             Got::Activity(sid, rk, activity) => { if let Some(t) = self.title_mut(sid, &rk) { t.activity = activity } }
             Got::Editions(sid, rk, editions) => { if let Some(t) = self.title_mut(sid, &rk) { t.editions = editions } }
+            Got::Commented(sid, rk, id, text, true) => {
+                let comment = Comment { who: who.name.clone(), text, date: String::new() };
+                if let Some(a) = self.title_mut(sid, &rk).and_then(|t| t.activity.iter_mut().find(|a| a.id == id)) { a.comments.push(comment) }
+            }
+            Got::Commented(_, _, id, text, false) => self.view.unposted = Some((id, text)),
             Got::Profile(None) => { if self.view.me().is_none() { self.view.me = Mirror::Failed } }
             Got::Profile(Some(profile)) => return self.opened(profile, who.clone()),
             Got::History(None) => {

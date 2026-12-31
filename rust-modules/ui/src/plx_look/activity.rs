@@ -26,6 +26,10 @@ pub fn watched() -> &'static str { pick("Watched", "Vio") }
 pub fn watchlisted() -> &'static str { pick("Added to Watchlist", "Añadió a su lista") }
 pub fn rated() -> &'static str { pick("Rated it", "Calificó") }
 pub fn reviewed() -> &'static str { pick("Reviewed", "Reseñó") }
+pub fn add_comment() -> &'static str { pick("Add a comment", "Añadir un comentario") }
+pub fn press_to_comment() -> &'static str { pick("Press OK to add a comment.", "Pulsa OK para añadir un comentario.") }
+pub fn friends_see() -> &'static str { pick("Your Plex friends see what you write here.", "Tus amigos de Plex ven lo que escribes aquí.") }
+pub fn not_posted() -> &'static str { pick("The comment couldn’t be posted. Press OK to try again.", "No se pudo publicar el comentario. Pulsa OK para reintentarlo.") }
 pub fn commented() -> &'static str { pick("Commented", "Comentó") }
 pub fn spoilers() -> &'static str { pick("Contains spoilers", "Contiene spoilers") }
 

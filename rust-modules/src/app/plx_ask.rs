@@ -1,5 +1,5 @@
-//! PlxTizen fork: the application's side of [`plx_ui::plx_look::ask`]: the keyboard, the keys, and the answer. Its one asker is the
-//! subtitle search, in the player and on a title's page.
+//! PlxTizen fork: the application's side of [`plx_ui::plx_look::ask`]: the keyboard, the keys, and the answer. Its askers are the
+//! subtitle search, in the player and on a title's page, and a comment on the Activity list.
 use plx_machine::machine::{Edge, Fx, InputKind, Key, MachineId, TextEdit};
 use plx_ui::plx_look::ask;
 
@@ -33,8 +33,15 @@ pub(super) fn inputs(app: &mut super::App) {
     let Some(take) = answer else { return };
     RAISED.store(false, Ordering::Relaxed);
     crate::textinput::stop(app.platform.shell);
-    if let Some(words) = ask::close().filter(|_| take) {
-        app.pages.emit(MachineId::Nav, Fx::App(plx_screens::registry::AppFx::Store(plx_data::stores::StoreId::SubtitleSearch,
-            plx_data::stores::StoreCmd::SubtitleSearch(plx_data::subsearch::SubSearchCmd::SetWords(words)))));
-    }
+    let Some((tag, words)) = ask::close().filter(|_| take) else { return };
+    let fx = if tag.is_empty() {
+        plx_screens::registry::AppFx::Store(plx_data::stores::StoreId::SubtitleSearch,
+            plx_data::stores::StoreCmd::SubtitleSearch(plx_data::subsearch::SubSearchCmd::SetWords(words)))
+    } else if words.is_empty() {
+        return;
+    } else {
+        use plx_appkit::{plx_social::SocialReq, watch_party::WatchPartyReq};
+        plx_screens::registry::AppFx::WatchParty(WatchPartyReq::Social(SocialReq::Comment { id: tag, text: words }))
+    };
+    app.pages.emit(MachineId::Nav, Fx::App(fx));
 }

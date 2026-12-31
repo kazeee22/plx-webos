@@ -1,5 +1,5 @@
 //! PlxTizen fork: plex.tv's social side, the API Plex Web uses (plx-tizen `src/plex/community.ts`): who watched, rated or reviewed a title,
-//! and the signed-in profile's own history, ratings and reviews. Asked with the profile's plex.tv token, read only.
+//! and the signed-in profile's own history, ratings and reviews. Asked with the profile's plex.tv token; the one thing written is a comment.
 use super::account::{discover_read_allowed, plex_tv, AccountClient, COMMUNITY};
 use serde_json::{json, Value};
 
@@ -21,6 +21,20 @@ pub struct Activity {
     pub text: String,
     pub spoiler: bool,
     /// ISO 8601, UTC.
+    pub date: String,
+    /// What a comment is posted under; empty: none can be.
+    pub id: String,
+    /// How many the feed counts, and what was read of them.
+    pub count: i64,
+    pub comments: Vec<Comment>,
+}
+
+/// What someone wrote under an activity.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Comment {
+    pub who: String,
+    pub text: String,
+    /// ISO 8601, UTC; empty for one just posted.
     pub date: String,
 }
 
@@ -52,12 +66,15 @@ pub struct Profile {
 }
 
 const FEED: &str = "query GetActivityFeed($first: PaginationInt!, $types: [ActivityType!]!, $metadataID: ID, $includeDescendants: Boolean) { \
-activityFeed(first: $first, types: $types, metadataID: $metadataID, includeDescendants: $includeDescendants) { nodes { __typename date \
+activityFeed(first: $first, types: $types, metadataID: $metadataID, includeDescendants: $includeDescendants) { nodes { __typename id commentCount date \
 userV2 { username avatar } metadataItem { type title index parent { index } } \
 ... on ActivityReview { reviewRating: rating reviewText: message reviewSpoilers: hasSpoilers } \
 ... on ActivityWatchReview { watchReviewRating: rating watchReviewText: message watchReviewSpoilers: hasSpoilers } \
 ... on ActivityRating { ratingValue: rating } ... on ActivityWatchRating { watchRatingValue: rating } \
 ... on ActivityPost { postText: message } ... on ActivityMetadataMessage { messageText: message } } } }";
+const COMMENTS: &str = "query getActivityComments($id: ID!, $first: PaginationInt) { \
+activityCommentsV2(first: $first, id: $id) { nodes { date message user { username } } } }";
+const ADD_COMMENT: &str = "mutation createComment($input: CreateCommentInput!) { createComment(input: $input) { __typename } }";
 const FEED_TYPES: [&str; 8] = ["WATCH_HISTORY", "RATING", "WATCHLIST", "REVIEW", "WATCH_REVIEW", "WATCH_RATING", "POST", "METADATA_MESSAGE"];
 const META: &str = "type title index year guid parent { index } grandparent { title guid images { coverPoster coverArt background art } } \
 images { coverPoster coverArt background art }";
@@ -84,7 +101,17 @@ impl AccountClient {
     /// What this profile and its Plex friends did with a catalogue title, its episodes included. `hex`: the end of its `plex://` guid.
     pub fn title_activity(&self, hex: &str) -> Option<Vec<Activity>> {
         let data = self.community(FEED, json!({ "first": 50, "types": FEED_TYPES, "metadataID": hex, "includeDescendants": true }))?;
-        Some(data["activityFeed"]["nodes"].as_array()?.iter().filter_map(activity).collect())
+        let mut read: Vec<Activity> = data["activityFeed"]["nodes"].as_array()?.iter().filter_map(activity).collect();
+        // asked for only where the feed counts some; a refusal leaves that activity without them
+        for a in read.iter_mut().filter(|a| a.count > 0 && !a.id.is_empty()) {
+            a.comments = self.community(COMMENTS, json!({ "id": a.id, "first": 20 })).map_or_else(Vec::new, |d| comments(&d["activityCommentsV2"]["nodes"]));
+        }
+        Some(read)
+    }
+
+    /// Post a comment under an activity; the friends see it. Whether Plex took it.
+    pub fn add_comment(&self, activity: &str, text: &str) -> bool {
+        self.community(ADD_COMMENT, json!({ "input": { "activity": activity, "message": text } })).is_some_and(|d| !d["createComment"].is_null())
     }
 
     pub fn profile(&self) -> Option<Profile> {
@@ -141,7 +168,13 @@ fn activity(node: &Value) -> Option<Activity> {
     Some(Activity {
         who: Some(text(&node["userV2"], "username")).filter(|n| !n.is_empty())?, avatar: text(&node["userV2"], "avatar"), did,
         episode: episode(&node["metadataItem"]), stars: stars(rating), text: if spoiler { String::new() } else { words }, spoiler, date: text(node, "date"),
+        id: text(node, "id"), count: node["commentCount"].as_i64().unwrap_or(0), comments: Vec::new(),
     })
+}
+
+fn comments(nodes: &Value) -> Vec<Comment> {
+    nodes.as_array().into_iter().flatten().map(|n| Comment { who: text(&n["user"], "username"), text: text(n, "message"), date: text(n, "date") })
+        .filter(|c| !c.text.is_empty()).collect()
 }
 
 fn entries(nodes: &Value) -> Vec<Entry> {
@@ -179,6 +212,13 @@ mod tests {
         assert_eq!((got[0].who.as_str(), got[0].did, got[0].stars, got[0].text.as_str()), ("ana", Did::Reviewed, 4.5, "Great"));
         assert_eq!((got[1].text.as_str(), got[1].spoiler), ("", true), "a spoiler stays unsaid");
         assert_eq!((got[2].did, got[2].episode.clone()), (Did::Watched, Some((2, 1, "Pilot".into()))));
+    }
+
+    #[test]
+    fn comments_are_who_and_what_with_the_empty_ones_left_out() {
+        let got = comments(&json!([{ "date": "d", "message": " Nice ", "user": { "username": "ana" } }, { "message": "  ", "user": {} }]));
+        assert_eq!(got, [Comment { who: "ana".into(), text: "Nice".into(), date: "d".into() }]);
+        assert!(comments(&Value::Null).is_empty());
     }
 
     #[test]
