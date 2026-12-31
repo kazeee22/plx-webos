@@ -354,7 +354,7 @@ fn draw_episode(p: Painter, d: &Detail, e: &Episode, r: Rect, focused: bool, hid
         let bar = Rect::new(still.x, still.y + still.h - 7.6, still.w, 7.6);
         p.rect(bar, 0.0, [0.0, 0.0, 0.0, 0.55], [0.0, 0.0, 0.0, 0.55], 0.0);
         let done = Rect::new(bar.x, bar.y, bar.w * (e.resume_ms as f32 / e.dur_ms as f32).clamp(0.0, 1.0), bar.h);
-        p.rect(done, 0.0, theme::RESUME_FILL, theme::RESUME_FILL, 0.0);
+        p.rect(done, 0.0, plx_ui::plx_look::themes::current().bar(), plx_ui::plx_look::themes::current().bar(), 0.0);
     }
 
     let (x, w) = (r.x + TEXT_X, r.w - TEXT_X - PAD);

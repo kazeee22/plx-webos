@@ -785,7 +785,7 @@ fn field_options_with_offer(
         PickerKind::AudioLanguage | PickerKind::SubtitleLanguage => {
             let mut result = vec![(if field == PickerKind::AudioLanguage { plx_os::i18n::msg::settings_audio_original() } else { plx_os::i18n::msg::settings_audio_no_preference() }.into(), Value::Language(String::new()))];
             result.extend(plx_plex::plex::languages::picker().filter(|l| offered(l.code))
-                .map(|l| (l.name.to_string(), Value::Language(l.code.to_string()))));
+                .map(|l| (l.shown().to_string(), Value::Language(l.code.to_string()))));
             let current = Value::Language(prefs.and_then(|p| if field == PickerKind::AudioLanguage { p.stated_language.as_deref() } else { p.subtitle_language.as_deref() }).map(plx_plex::plex::languages::canonical).unwrap_or_default().to_string());
             if !result.iter().any(|(_, v)| *v == current) {
                 if let Value::Language(code) = current { result.push((code.clone(), Value::Language(code))); }

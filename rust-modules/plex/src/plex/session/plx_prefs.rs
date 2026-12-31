@@ -87,7 +87,7 @@ impl PlxPrefs {
 
 impl Default for PlxPrefs {
     fn default() -> Self {
-        Self { theme: "graphite".into(), hero_seconds: 8, background: None, hide_spoilers: false, watchlist: true, cast_on_server: false, friends_activity: true, group_editions: true, news_seen: 0,
+        Self { theme: "netflix".into(), hero_seconds: 8, background: None, hide_spoilers: false, watchlist: true, cast_on_server: false, friends_activity: true, group_editions: true, news_seen: 0,
             audio_lang: Default::default(), anime_lang: Default::default(), sub_lang: Default::default(),
             first_langs: vec!["en".into(), "es".into()], picked: Vec::new() }
     }

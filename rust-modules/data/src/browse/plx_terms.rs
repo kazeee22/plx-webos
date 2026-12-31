@@ -104,7 +104,10 @@ pub(super) fn languages(list: Vec<GenreEntry>) -> Vec<GenreEntry> {
             }
         }
     }
-    by_title(merged.into_iter().map(|(_, entry)| entry).collect())
+    by_title(merged.into_iter().map(|(lang, mut entry)| {
+        if let Some(name) = plx_plex::plex::languages::latin(&lang) { entry.title = name.to_owned(); }
+        entry
+    }).collect())
 }
 
 #[cfg(test)]
@@ -118,6 +121,7 @@ mod tests {
         let got = languages(vec![entry("es-419", "Español (Latinoamérica)"), entry("en", "English"), entry("es", "Español"), entry("es-ES", "Español (España)")]);
         let got: Vec<_> = got.iter().map(|e| (e.id.as_str(), e.title.as_str())).collect();
         assert_eq!(got, [("en", "English"), ("es-419,es,es-ES", "Español")]);
+        assert_eq!(languages(vec![entry("ja", "日本語")])[0].title, "Nihongo (Japanese)");
         let got = countries(vec![entry("9", "United States of America"), entry("7", "Republic of Korea")]);
         assert_eq!(got.iter().map(|e| e.title.as_str()).collect::<Vec<_>>(), ["Korea", "United States"]);
     }

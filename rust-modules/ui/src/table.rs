@@ -779,11 +779,16 @@ fn draw_switch(p: Painter, x: f32, cy: f32, on: bool, cover: f32) {
     let (w, h) = look::SWITCH;
     let r = Rect::new(x, cy - h * 0.5, w, h);
     let off = theme::cross(theme::with_a(theme::TEXT_PRIMARY, 0.25), theme::scrim_black(0.25), cover);
-    p.rrect(r, h * 0.5, h * 0.5, if on { look::AMBER } else { off });
+    let theme_now = crate::plx_look::themes::current();
+    // the focused row is nearly white: the light accents are darkened to stand out on it
+    let lit = theme::cross(theme_now.accent, theme::mix(theme_now.accent, theme::scrim_black(1.0), 0.3), cover);
+    p.rrect(r, h * 0.5, h * 0.5, if on { lit } else { off });
     let k = look::KNOB;
     let inset = (h - k) * 0.5;
     let kx = if on { x + w - k - inset } else { x + inset };
-    p.rrect(Rect::new(kx, cy - k * 0.5, k, k), k * 0.5, k * 0.5, theme::TEXT_PRIMARY);
+    // Graphite's accent is a light grey: a white knob would be lost on it
+    let knob = if on && theme_now.id == "graphite" { theme_now.mid } else { theme::TEXT_PRIMARY };
+    p.rrect(Rect::new(kx, cy - k * 0.5, k, k), k * 0.5, k * 0.5, knob);
 }
 
 /// [`trailing_items`] anchored with its trailing edge at `right` (the content edge).

@@ -218,6 +218,57 @@ pub fn canonical(code: &str) -> &str {
     DEPRECATED.iter().find(|(old, _)| *old == code).map_or(code, |(_, new)| new)
 }
 
+/// A language Plex names in another script, in Latin letters with its English name, so anyone can read it
+/// (the Samsung app's `langs.ts`).
+pub fn latin(code: &str) -> Option<&'static str> {
+    Some(match code.split('-').next()? {
+        "ja" => "Nihongo (Japanese)",
+        "ko" => "Hangugeo (Korean)",
+        "zh" => "Zhongwen (Chinese)",
+        "ru" => "Russkiy (Russian)",
+        "ar" => "Al-Arabiyya (Arabic)",
+        "am" => "Amarinya (Amharic)",
+        "be" => "Belaruskaya (Belarusian)",
+        "bg" => "Balgarski (Bulgarian)",
+        "bn" => "Bangla (Bengali)",
+        "cmn" => "Putonghua (Mandarin)",
+        "el" => "Ellinika (Greek)",
+        "fa" => "Farsi (Persian)",
+        "he" => "Ivrit (Hebrew)",
+        "hy" => "Hayeren (Armenian)",
+        "ka" => "Kartuli (Georgian)",
+        "kk" => "Qazaq (Kazakh)",
+        "mk" => "Makedonski (Macedonian)",
+        "mn" => "Mongol (Mongolian)",
+        "my" => "Myanma (Burmese)",
+        "sr" => "Srpski (Serbian)",
+        "th" => "Phasa Thai (Thai)",
+        "uk" => "Ukrainska (Ukrainian)",
+        "yue" => "Gwongdungwa (Cantonese)",
+        "gu" => "Gujarati",
+        "hi" => "Hindi",
+        "km" => "Khmer",
+        "kn" => "Kannada",
+        "lo" => "Lao",
+        "ml" => "Malayalam",
+        "mr" => "Marathi",
+        "ne" => "Nepali",
+        "pa" => "Punjabi",
+        "ps" => "Pashto",
+        "sa" => "Sanskrit",
+        "si" => "Sinhala",
+        "ta" => "Tamil",
+        "te" => "Telugu",
+        "ur" => "Urdu",
+        _ => return None,
+    })
+}
+
+impl Language {
+    /// The name to show: [`latin`]'s where there is one.
+    pub fn shown(&self) -> &'static str { latin(self.code).unwrap_or(self.name) }
+}
+
 /// The catalog a picker offers: every entry except the deprecated ones.
 pub fn picker() -> impl Iterator<Item = &'static Language> {
     LANGUAGES.iter().filter(|language| canonical(language.code) == language.code)
@@ -227,7 +278,7 @@ pub fn picker() -> impl Iterator<Item = &'static Language> {
 /// deprecated code reads as its replacement's name, never with the catalog's `[deprecated]` suffix.
 pub fn label(code: &str) -> &str {
     let code = canonical(code);
-    LANGUAGES.iter().find(|language| language.code == code).map_or(code, |language| language.name)
+    LANGUAGES.iter().find(|language| language.code == code).map_or_else(|| latin(code).unwrap_or(code), |language| language.shown())
 }
 
 #[cfg(test)]

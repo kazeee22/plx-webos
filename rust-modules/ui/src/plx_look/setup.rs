@@ -217,6 +217,7 @@ pub mod words {
     }
     pub fn theme_name(id: &str) -> &'static str {
         let (en, spanish) = match id {
+            "netflix" => ("Cinema red", "Rojo cine"),
             "amber" => ("Amber dusk", "Atardecer ámbar"),
             "slate" => ("Slate violet", "Violeta pizarra"),
             "midnight" => ("Midnight blue", "Azul medianoche"),

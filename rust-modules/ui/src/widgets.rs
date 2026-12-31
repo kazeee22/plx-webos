@@ -1973,7 +1973,7 @@ pub fn progress_bar(p: Painter, card: Rect, rad: f32, h: f32, frac: f32) {
     // its page (a held card's footer bar is), which the bare pair would end for everything drawn after.
     if split > card.x {
         let _fill = crate::screen::ClipScope::open_in(p, Rect::new(card.x, top, split - card.x, bottom - top));
-        p.rrect(card, rad, rad, theme::RESUME_FILL);
+        p.rrect(card, rad, rad, crate::plx_look::themes::current().bar());
     }
     if split < right {
         let _track = crate::screen::ClipScope::open_in(p, Rect::new(split, top, right - split, bottom - top));
@@ -9803,7 +9803,7 @@ impl View for Button<'_> {
                         // Switch with the face's contrast-selected ink. A tiny spring tail can
                         // still set `focused` while the pill already reads as idle.
                         let idle_ink = self.style.face(false, self.ground, self.palette).ink;
-                        let fill = if self.enabled && ink == idle_ink { theme::RESUME_FILL } else { ink };
+                        let fill = if self.enabled && ink == idle_ink { crate::plx_look::themes::current().bar() } else { ink };
                         let rad = rad.min(w * 0.5);
                         p.rrect(Rect::new(rail.x, rail.y, w, rail.h), rad, rad, fill);
                     }

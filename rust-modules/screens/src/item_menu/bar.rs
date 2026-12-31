@@ -191,7 +191,7 @@ pub(super) fn draw(p: Painter, appear: f32, m: &PmsMovie, wide: bool, rows: &[(&
     if let Some(frac) = frac {
         let track = Rect::new(x, y + sub_h + 2.0 * VH, w.min(30.0 * VH), 6.0);
         p.rrect(track, 3.0, 3.0, [1.0, 1.0, 1.0, 0.2]);
-        p.rrect(Rect::new(track.x, track.y, (track.w * frac).max(6.0), track.h), 3.0, 3.0, theme::RESUME_FILL);
+        p.rrect(Rect::new(track.x, track.y, (track.w * frac).max(6.0), track.h), 3.0, 3.0, plx_ui::plx_look::themes::current().bar());
     }
 
     for (i, (id, name, focused)) in rows.iter().enumerate() {

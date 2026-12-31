@@ -2494,7 +2494,7 @@ pub(crate) fn search_language_form_of(lang: &str) -> TrackForm {
     let langs = search_languages();
     let current = langs.iter().position(|l| l.code == lang).map(TrackRow::LangChoice);
     let sec = langs.iter().enumerate().fold(FormSection::new(""), |sec, (i, l)| {
-        sec.choice(TrackRow::LangChoice(i), (), Row::new(l.name), |id| Some(*id) == current)
+        sec.choice(TrackRow::LangChoice(i), (), Row::new(l.shown()), |id| Some(*id) == current)
     });
     Form::new().section(sec)
 }

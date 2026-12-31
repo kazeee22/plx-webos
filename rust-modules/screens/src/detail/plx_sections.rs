@@ -102,7 +102,7 @@ pub(super) fn draw_under(p: Painter, which: cards::Which, d: &Detail, i: usize, 
             if let Some(done) = season_progress(d, i).filter(|_| tile.focused) {
                 let bar = Rect::new(tile.rect.x + 4.9, tile.rect.y + tile.rect.h - 12.5, tile.rect.w - 9.8, 7.6);
                 p.rect(bar, 0.0, [0.0, 0.0, 0.0, 0.55], [0.0, 0.0, 0.0, 0.55], 0.0);
-                p.rect(Rect::new(bar.x, bar.y, bar.w * done, bar.h), 0.0, theme::RESUME_FILL, theme::RESUME_FILL, 0.0);
+                p.rect(Rect::new(bar.x, bar.y, bar.w * done, bar.h), 0.0, plx_ui::plx_look::themes::current().bar(), plx_ui::plx_look::themes::current().bar(), 0.0);
             }
             return under(p, tile, 15.1, &title, 27, &episodes_line(s), 24, false, measure);
         }

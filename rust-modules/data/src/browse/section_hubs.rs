@@ -1614,8 +1614,13 @@ pub fn finish_browse_hubs_job(port: &BrowseHubsPort, addr: Addr, client: &'stati
     let BrowseHubsReq { sid, key, epoch, sec, read } = req;
     let outcome = match read {
         Read::List { section, show, .. } if plx_rows::OUR_ROWS => Outcome::List(catch_unwind(AssertUnwindSafe(|| {
+            // asked first and on the side: the first answer can take seconds, the four listings don't wait for it
+            let (tx, rx) = std::sync::mpsc::channel();
+            let asked = std::time::Instant::now();
+            std::thread::spawn(move || { let _ = tx.send(client.library_hubs(section, plx_rows::PICKED_SIZE)); });
             plx_rows::rows(sid, section, show, crate::pms::tidy_episodes,
-                |key, start, size| client.hub_items_paged(key, start as i64, size as i64))
+                |key, start, size| client.hub_items_paged(key, start as i64, size as i64),
+                || rx.recv_timeout(plx_rows::PICKED_WAIT.saturating_sub(asked.elapsed())).ok().flatten())
         })).unwrap_or(None)),
         Read::List { section, hold, .. } => {
             // `/hubs/sections/{id}` pages by hub (docs/pms-api.md, Paging, observed): the list is read
