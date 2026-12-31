@@ -1548,43 +1548,7 @@ fn live_pms_with_codecs(decision_refused: bool, video: &str, audio: &str)
     let live_decided = String::from_utf8_lossy(LIVE_DECIDED)
         .replace("\"h264\"", &format!("\"{video}\""))
         .replace("\"aac\"", &format!("\"{audio}\""));
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    listener.set_nonblocking(true).unwrap();
-    let port = listener.local_addr().unwrap().port() as i32;
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        while std::time::Instant::now() < deadline {
-            match plx_base::testnet::accept(&listener) {
-                Ok((mut socket, _)) => {
-                    let first = drain_http(&mut socket);
-                    let decision = first.starts_with("GET /video/:/transcode/universal/decision?");
-                    if decision && decision_refused {
-                        // PMS 1.43.3 on the TV, 2026-10-21: "unable to find a matching profile".
-                        write_status(&mut socket, 400);
-                    } else {
-                        let body = if first.starts_with("POST /livetv/dvrs/7/channels/C101.242.ersatztv.org/tune") {
-                            LIVE_TUNED
-                        } else if decision {
-                            if query_param(&first, "directPlay") == Some("0") {
-                                LIVE_TRANSCODED
-                            } else {
-                                live_decided.as_bytes()
-                            }
-                        } else {
-                            EMPTY_MC
-                        };
-                        write_json(&mut socket, body);
-                    }
-                    if tx.send(first).is_err() {
-                        return;
-                    }
-                }
-                Err(_) => std::thread::sleep(std::time::Duration::from_millis(4)),
-            }
-        }
-    });
-    (port, rx)
+    live_pms_custom(decision_refused, live_decided, Some(LIVE_TRANSCODED))
 }
 
 fn assert_live_conversion(video: &str, audio: &str, no_video_copy: bool) {
@@ -2043,6 +2007,439 @@ fn a_live_conversion_gets_no_abr_rung_control() {
     drop(rx);
 }
 
+/// **A 1080p Live TV direct play must declare its real FHD raster, not 4K60.**
+/// On a k6lp (webOS 5.6.2, `device_codec_capability_config.json` unreadable), `live_plan` left
+/// `plan.src_measure` at `(0, 0, 0)`, so `sink_max_raster` returned `(0, 0)` and `sink_envelope`
+/// declared `H264 3840x2160@60` for a 1080p channel — refused by Starfish with `num=601`.
+#[test]
+fn live_1080p_direct_play_declares_fhd_sink_raster() {
+    use std::time::Duration;
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    restore_quality(Quality::Auto);
+    let live_decided = r#"{"MediaContainer":{"Metadata":[{"Media":[{"videoCodec":"h264","audioCodec":"aac","width":1920,"height":1080,"Part":[{"key":"/livetv/sessions/9b9fe727-0000-46db-b94c-ef512e3e61d2/cid-live/index.m3u8?offset=-1.000000","decision":"directplay"}]}]}]}}"#.to_owned();
+    let (port, rx) = live_pms_custom(false, live_decided, Some(LIVE_TRANSCODED));
+    let sid = plx_plex::plex::register_for_test("route-live-fhd-dp", "127.0.0.1", port, "tok-live", "cid-live");
+    let mut meta = plx_data::stores::metadata::MetadataStore::default();
+    assert!(request_live(&mut ps, &mut meta, plx_os::devcaps::caps(), sid, "7",
+        "C101.242.ersatztv.org", "Channel one"));
+    assert!(wait_resolve_workers_for_test(Duration::from_secs(10)));
+    let _plan = pump_play(&mut ps, &mut meta).expect("the tune lands");
+    assert_eq!(sink_max_raster(&ps), (1920, 1080));
+    drop(rx);
+}
+
+/// **A planned Live TV conversion (FixedHls) declares the channel's own raster under Auto, never
+/// the ABR catalog's 4K ceiling** — including when the direct-play decision omitted dimensions and
+/// only the conversion decision reported them, or when coded height is 1088 (which the 1080p ABR
+/// rung box does not cover).
+#[test]
+fn live_1080p_planned_conversion_declares_fhd_sink_raster_under_auto() {
+    use std::time::Duration;
+    for (direct_dims, transcode_body, expected) in [
+        (
+            r#""width":1920,"height":1080,"#,
+            br#"{"MediaContainer":{"Metadata":[{"Media":[{"width":1920,"height":1080,"Part":[{"decision":"transcode","Stream":[{"streamType":1,"codec":"h264"},{"streamType":2,"codec":"aac"}]}]}]}]}}"# as &[u8],
+            (1920, 1080),
+        ),
+        (
+            "",
+            br#"{"MediaContainer":{"Metadata":[{"Media":[{"width":1920,"height":1088,"Part":[{"decision":"transcode","Stream":[{"streamType":1,"codec":"h264"},{"streamType":2,"codec":"aac"}]}]}]}]}}"# as &[u8],
+            (1920, 1088),
+        ),
+    ] {
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        restore_quality(Quality::Auto);
+        let live_decided = format!(
+            r#"{{"MediaContainer":{{"Metadata":[{{"Media":[{{"videoCodec":"mpeg2video","audioCodec":"ac3",{direct_dims}"Part":[{{"key":"/livetv/sessions/9b9fe727-0000-46db-b94c-ef512e3e61d2/cid-live/index.m3u8?offset=-1.000000","decision":"directplay"}}]}}]}}]}}}}"#
+        );
+        let (port, rx) = live_pms_custom(false, live_decided, Some(transcode_body));
+        let sid = plx_plex::plex::register_for_test("route-live-fhd-conv", "127.0.0.1", port, "tok-live", "cid-live");
+        let mut meta = plx_data::stores::metadata::MetadataStore::default();
+        assert!(request_live(&mut ps, &mut meta, plx_os::devcaps::caps(), sid, "7",
+            "C101.242.ersatztv.org", "Channel one"));
+        assert!(wait_resolve_workers_for_test(Duration::from_secs(10)));
+        let _plan = pump_play(&mut ps, &mut meta).expect("the tune lands");
+        assert!(ps.url.contains("/start.m3u8?"), "premise: planned live transcode: {}", ps.url);
+        assert_eq!(sink_max_raster(&ps), expected);
+        drop(rx);
+    }
+}
+
+/// **A Live TV refusal conversion (`dispatch_live_refusal_conversion`) installs the conversion
+/// decision's output raster and declares FHD under Auto** — both when direct play already stated
+/// 1080p and when direct play was undescribed `(0, 0)` and only the conversion decision named 1080p.
+#[test]
+fn live_1080p_refusal_conversion_declares_fhd_sink_raster_under_auto() {
+    use std::time::Duration;
+    const LIVE_TRANSCODED_1080P: &[u8] = br#"{"MediaContainer":{"Metadata":[{"Media":[{"width":1920,"height":1080,"Part":[{"decision":"transcode","Stream":[{"streamType":1,"codec":"h264"},{"streamType":2,"codec":"aac"}]}]}]}]}}"#;
+    for direct_dims in [r#""width":1920,"height":1080,"#, ""] {
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        restore_quality(Quality::Auto);
+        let live_decided = format!(
+            r#"{{"MediaContainer":{{"Metadata":[{{"Media":[{{"videoCodec":"h264","audioCodec":"aac",{direct_dims}"Part":[{{"key":"/livetv/sessions/9b9fe727-0000-46db-b94c-ef512e3e61d2/cid-live/index.m3u8?offset=-1.000000","decision":"directplay"}}]}}]}}]}}}}"#
+        );
+        let (port, rx) = live_pms_custom(false, live_decided, Some(LIVE_TRANSCODED_1080P));
+        let sid = plx_plex::plex::register_for_test("route-live-fhd-recovery", "127.0.0.1", port, "tok-live", "cid-live");
+        let mut meta = plx_data::stores::metadata::MetadataStore::default();
+        assert!(request_live(&mut ps, &mut meta, plx_os::devcaps::caps(), sid, "7",
+            "C101.242.ersatztv.org", "Channel one"));
+        assert!(wait_resolve_workers_for_test(Duration::from_secs(10)));
+        let plan = pump_play(&mut ps, &mut meta).expect("the tune lands");
+        settle_plan_start_in_unit_test(&mut ps, plan.route_start);
+        assert!(matches!(dispatch_live_refusal_conversion(&mut ps), RecoveryDispatch::Flying { .. }));
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(landing) = take_ready_recovery_flight(&mut ps) {
+                assert!(matches!(landing.verdict, RecoveryVerdict::Install));
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "the conversion never landed");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(sink_max_raster(&ps), (1920, 1080));
+        drop(rx);
+    }
+}
+
+/// **A 720p/1080p Live TV direct play whose `/decision` puts dimensions only on `Part.Stream`
+/// still declares FHD.** Observed on 5 of 7 channels on k6lp (webOS 5.6.2): when the live stream
+/// has no SAR, PMS omits `Media.width`/`Media.height` on the direct-play `/decision` and only
+/// carries `width`/`height` on `Part.Stream[streamType=1]`.
+#[test]
+fn live_1080p_direct_play_reads_stream_raster_when_media_omits_dims() {
+    use std::time::Duration;
+    for (w, h) in [(1920_u16, 1080_u16), (1280, 720)] {
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        restore_quality(Quality::Auto);
+        let live_decided = format!(
+            r#"{{"MediaContainer":{{"Metadata":[{{"Media":[{{"videoCodec":"h264","audioCodec":"aac","Part":[{{"key":"/livetv/sessions/9b9fe727-0000-46db-b94c-ef512e3e61d2/cid-live/index.m3u8?offset=-1.000000","decision":"directplay","Stream":[{{"streamType":1,"codec":"h264","width":{w},"height":{h}}},{{"streamType":2,"codec":"aac","channels":2}}]}}]}}]}}]}}}}"#
+        );
+        let (port, rx) = live_pms_custom(false, live_decided, Some(LIVE_TRANSCODED));
+        let sid = plx_plex::plex::register_for_test("route-live-stream-dims", "127.0.0.1", port, "tok-live", "cid-live");
+        let mut meta = plx_data::stores::metadata::MetadataStore::default();
+        assert!(request_live(&mut ps, &mut meta, plx_os::devcaps::caps(), sid, "7",
+            "C101.242.ersatztv.org", "Channel without SAR"));
+        assert!(wait_resolve_workers_for_test(Duration::from_secs(10)));
+        let _plan = pump_play(&mut ps, &mut meta).expect("the tune lands");
+        assert_eq!(sink_max_raster(&ps), (w, h));
+        drop(rx);
+    }
+}
+
+/// **A 4K Live TV planned conversion refused by the pipeline (`num=601`) drops to 1080p under
+/// `FEED_REFUSAL_VIDEO`.** Observed on k6lp (webOS 5.6.2) with a 4K HEVC channel: the HLS reader
+/// only accepts H.264/AAC, so `live_plan` opened on `FEED_PMS_HLS` outputting H.264 3840x2160;
+/// Starfish refused `3840x2160@60` with `num=601`, and recovery used to stop because `FEED_PMS_HLS`
+/// was already spent. A numbered pipeline refusal (`lower_video = true`) must stop the physical 4K
+/// encoder (`closeResourceSession=0`), re-ask PMS at `1920x1080`, land on `FEED_REFUSAL_VIDEO`
+/// without arming VOD ABR, declare `ENVELOPE_FHD60`, and refuse a second retry. A non-pipeline
+/// failure (`lower_video = false`) and a 1080p planned conversion still refuse immediately.
+#[test]
+fn live_4k_planned_conversion_refusal_lowers_to_1080p_on_feed_refusal_video() {
+    use std::time::Duration;
+    const LIVE_HEVC_4K: &str = r#"{"MediaContainer":{"Metadata":[{"Media":[{"videoCodec":"hevc","audioCodec":"aac","width":3840,"height":2160,"Part":[{"key":"/livetv/sessions/9b9fe727-0000-46db-b94c-ef512e3e61d2/cid-live/index.m3u8?offset=-1.000000","decision":"directplay"}]}]}]}}"#;
+    const LIVE_TRANSCODED_4K: &[u8] = br#"{"MediaContainer":{"Metadata":[{"Media":[{"width":3840,"height":2160,"Part":[{"decision":"transcode","Stream":[{"streamType":1,"codec":"h264","width":3840,"height":2160},{"streamType":2,"codec":"aac"}]}]}]}]}}"#;
+    const LIVE_TRANSCODED_1080P: &[u8] = br#"{"MediaContainer":{"Metadata":[{"Media":[{"width":1920,"height":1080,"Part":[{"decision":"transcode","Stream":[{"streamType":1,"codec":"h264","width":1920,"height":1080},{"streamType":2,"codec":"aac"}]}]}]}]}}"#;
+
+    // Mock server modeling PMS 1.43.4's asynchronous physical stop: `/stop?closeResourceSession=0`
+    // replies 200 immediately while the old 4K physical encoder remains in the session map until
+    // cleanup finishes (simulated by requiring 2 `/ping` checks before `/ping` turns 404). Any
+    // lowered `/decision` that arrives before cleanup completes is rejected with 409, and
+    // `/start.m3u8` only serves the 1080p master playlist once the 1080p decision succeeded cleanly.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port() as i32;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        use std::io::Write;
+        let mut active_encoder: Option<&'static str> = None;
+        let mut pending_stop_pings: usize = 0;
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while std::time::Instant::now() < deadline {
+            match plx_base::testnet::accept(&listener) {
+                Ok((mut socket, _)) => {
+                    let first = drain_http(&mut socket);
+                    if first.starts_with("POST /livetv/dvrs/7/channels/C101.242.ersatztv.org/tune") {
+                        write_json(&mut socket, LIVE_TUNED);
+                    } else if first.starts_with("GET /video/:/transcode/universal/stop?") {
+                        if query_param(&first, "closeResourceSession") == Some("0")
+                            && active_encoder.is_some()
+                        {
+                            // Delayed cleanup: reply 200 now, keep old encoder alive for 2 pings.
+                            pending_stop_pings = 2;
+                        }
+                        write_json(&mut socket, EMPTY_MC);
+                    } else if first.starts_with("GET /video/:/transcode/universal/ping?") {
+                        if active_encoder.is_some() {
+                            if pending_stop_pings > 0 {
+                                pending_stop_pings -= 1;
+                                if pending_stop_pings == 0 {
+                                    active_encoder = None;
+                                    write_status(&mut socket, 404);
+                                } else {
+                                    write_json(&mut socket, EMPTY_MC);
+                                }
+                            } else {
+                                write_json(&mut socket, EMPTY_MC);
+                            }
+                        } else {
+                            write_status(&mut socket, 404);
+                        }
+                    } else if first.starts_with("GET /video/:/transcode/universal/decision?") {
+                        if query_param(&first, "directPlay") == Some("0") {
+                            if query_param(&first, "videoResolution") == Some("1920x1080") {
+                                if active_encoder == Some("4k") {
+                                    // Old 4K physical encoder has not finished tearing down yet.
+                                    write_status(&mut socket, 409);
+                                } else {
+                                    active_encoder = Some("1080p");
+                                    write_json(&mut socket, LIVE_TRANSCODED_1080P);
+                                }
+                            } else {
+                                active_encoder = Some("4k");
+                                write_json(&mut socket, LIVE_TRANSCODED_4K);
+                            }
+                        } else {
+                            write_json(&mut socket, LIVE_HEVC_4K.as_bytes());
+                        }
+                    } else if first.starts_with("GET /video/:/transcode/universal/start.m3u8?") {
+                        if active_encoder == Some("1080p")
+                            && query_param(&first, "videoResolution") == Some("1920x1080")
+                        {
+                            let enc = query_param(&first, "session").unwrap_or("unknown");
+                            let master = format!(
+                                "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=1920x1080,\
+                                 CODECS=\"avc1.640028,mp4a.40.2\"\nsession/{enc}/base/index.m3u8\n"
+                            );
+                            write!(
+                                socket,
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\n\
+                                 Content-Length: {}\r\nConnection: close\r\n\r\n",
+                                master.len(),
+                            )
+                            .expect("headers");
+                            socket.write_all(master.as_bytes()).expect("playlist");
+                        } else {
+                            write_status(&mut socket, 503);
+                        }
+                    } else {
+                        write_json(&mut socket, EMPTY_MC);
+                    }
+                    if tx.send(first).is_err() {
+                        return;
+                    }
+                }
+                Err(_) => std::thread::sleep(Duration::from_millis(4)),
+            }
+        }
+    });
+
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    restore_quality(Quality::Auto);
+    let sid = plx_plex::plex::register_for_test("route-live-4k-lower", "127.0.0.1", port, "tok-live", "cid-live");
+    let mut meta = plx_data::stores::metadata::MetadataStore::default();
+    assert!(request_live(&mut ps, &mut meta, plx_os::devcaps::caps(), sid, "7",
+        "C101.242.ersatztv.org", "4K HEVC Channel"));
+    assert!(wait_resolve_workers_for_test(Duration::from_secs(10)));
+    let plan = pump_play(&mut ps, &mut meta).expect("the tune lands");
+    settle_plan_start_in_unit_test(&mut ps, plan.route_start);
+    assert!(ps.backend_planned_feed_allowed(), "premise: planned 4K live conversion starts on Feed");
+    assert_eq!(ps.planned_feed_offer(), Some(crate::route::backend_policy::OfferId::FEED_PMS_HLS));
+    assert!(ps.backend_offer_admitted(
+        plx_playback_contract::BackendKind::Feed,
+        crate::route::backend_policy::OfferId::FEED_PMS_HLS,
+    ));
+    assert_eq!(sink_max_raster(&ps), (3840, 2160));
+    let playback = sess(&ps);
+
+    // Non-pipeline failures (e.g. SourceFailed) do not re-enter the already-spent live conversion.
+    assert_eq!(dispatch_live_refusal_conversion_with(&mut ps, false), RecoveryDispatch::Refused);
+
+    // A numbered pipeline refusal (`num=601`) drops to 1080p under `FEED_REFUSAL_VIDEO`.
+    assert!(matches!(dispatch_live_refusal_conversion_with(&mut ps, true), RecoveryDispatch::Flying { .. }));
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let landing = loop {
+        if let Some(landing) = take_ready_recovery_flight(&mut ps) {
+            break landing;
+        }
+        assert!(std::time::Instant::now() < deadline, "the 1080p live recovery never landed");
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    assert!(matches!(landing.verdict, RecoveryVerdict::Install));
+    assert_eq!(ps.planned_feed_offer(), Some(crate::route::backend_policy::OfferId::FEED_REFUSAL_VIDEO));
+    assert!(ps.backend_planned_feed_allowed(), "the 1080p live fallback passes the Feed start door");
+    assert!(ps.backend_offer_admitted(
+        plx_playback_contract::BackendKind::Feed,
+        crate::route::backend_policy::OfferId::FEED_REFUSAL_VIDEO,
+    ));
+    assert_eq!(sink_max_raster(&ps), (1920, 1080));
+    assert!(hls_abr_control(&ps).is_none(), "a capped live conversion must not start VOD ABR");
+
+    // Open the replacement 1080p HLS master playlist on the server to verify the recovered stream
+    // actually starts after the old physical 4K encoder finished tearing down.
+    let master_url = url(&ps);
+    let master_path = &master_url[master_url.find("/video/").expect("a PMS transcode URL")..];
+    assert!(master_path.starts_with("/video/:/transcode/universal/start.m3u8?"), "{master_path}");
+    let client = plx_plex::plex::client_for(sid).expect("registered live client");
+    let master_bytes = client.fetch_built(master_path).expect("the replacement 1080p HLS playlist opens");
+    let master_text = std::str::from_utf8(&master_bytes).expect("valid UTF-8 playlist");
+    assert!(master_text.contains("RESOLUTION=1920x1080"), "{master_text}");
+    let source = plx_play_feed::hls::Resource::new(
+        plx_net::net::origin::Origin::http("127.0.0.1", port),
+        master_path,
+    )
+    .expect("valid master resource");
+    let parsed = plx_play_feed::hls::parse_master(&source, master_text)
+        .expect("the HLS reader accepts the replacement 1080p master playlist");
+    assert_eq!(
+        parsed.variant.resource.path,
+        format!("/video/:/transcode/universal/session/{playback}/base/index.m3u8"),
+    );
+
+    let reqs: Vec<String> = std::iter::from_fn(|| rx.recv_timeout(Duration::from_millis(500)).ok()).collect();
+    let stop_idx = reqs.iter().position(|r| {
+        r.starts_with("GET /video/:/transcode/universal/stop?")
+            && query_param(r, "session") == Some(playback.as_str())
+            && query_param(r, "closeResourceSession") == Some("0")
+    }).expect("must stop the old physical 4K encoder without closing the Streaming Resource");
+    let ping_indices: Vec<usize> = reqs.iter().enumerate().filter_map(|(i, r)| {
+        (r.starts_with("GET /video/:/transcode/universal/ping?")
+            && query_param(r, "session") == Some(playback.as_str()))
+            .then_some(i)
+    }).collect();
+    assert!(
+        ping_indices.len() >= 2,
+        "must poll /ping until delayed physical-stop cleanup clears the session: {reqs:?}"
+    );
+    let lowered_idx = reqs.iter().position(|r| {
+        r.starts_with("GET /video/:/transcode/universal/decision?")
+            && query_param(r, "directPlay") == Some("0")
+            && query_param(r, "videoResolution") == Some("1920x1080")
+    }).expect("must ask PMS for a 1920x1080 decision");
+    let start_idx = reqs.iter().position(|r| {
+        r.starts_with("GET /video/:/transcode/universal/start.m3u8?")
+            && query_param(r, "session") == Some(playback.as_str())
+            && query_param(r, "videoResolution") == Some("1920x1080")
+    }).expect("must open the replacement 1080p HLS playlist");
+    assert!(stop_idx < ping_indices[0], "physical stop must precede cleanup polling: {reqs:?}");
+    assert!(*ping_indices.last().unwrap() < lowered_idx, "cleanup must finish before the lowered decision: {reqs:?}");
+    assert!(lowered_idx < start_idx, "lowered decision must precede opening the 1080p playlist: {reqs:?}");
+
+    // Now that both `FEED_PMS_HLS` and `FEED_REFUSAL_VIDEO` are spent (and raster is FHD), a
+    // second refusal must stop rather than loop.
+    assert_eq!(dispatch_live_refusal_conversion_with(&mut ps, true), RecoveryDispatch::Refused);
+    drop(_g);
+
+    // And a channel whose planned conversion was ALREADY 1080p refuses immediately on `lower_video`.
+    let mut ps_fhd = PlaybackSession::IDLE;
+    let _g2 = fresh_registry(&mut ps_fhd);
+    restore_quality(Quality::Auto);
+    let fhd_hevc = r#"{"MediaContainer":{"Metadata":[{"Media":[{"videoCodec":"hevc","audioCodec":"aac","width":1920,"height":1080,"Part":[{"key":"/livetv/sessions/9b9fe727-0000-46db-b94c-ef512e3e61d2/cid-live/index.m3u8?offset=-1.000000","decision":"directplay"}]}]}]}}"#.to_owned();
+    let (port_fhd, rx_fhd) = live_pms_custom(false, fhd_hevc, Some(LIVE_TRANSCODED_1080P));
+    let sid_fhd = plx_plex::plex::register_for_test("route-live-fhd-spent", "127.0.0.1", port_fhd, "tok-live", "cid-live");
+    let mut meta_fhd = plx_data::stores::metadata::MetadataStore::default();
+    assert!(request_live(&mut ps_fhd, &mut meta_fhd, plx_os::devcaps::caps(), sid_fhd, "7",
+        "C101.242.ersatztv.org", "1080p HEVC Channel"));
+    assert!(wait_resolve_workers_for_test(Duration::from_secs(10)));
+    let plan_fhd = pump_play(&mut ps_fhd, &mut meta_fhd).expect("the tune lands");
+    settle_plan_start_in_unit_test(&mut ps_fhd, plan_fhd.route_start);
+    assert!(ps_fhd.backend_planned_feed_allowed());
+    assert!(ps_fhd.backend_offer_admitted(
+        plx_playback_contract::BackendKind::Feed,
+        crate::route::backend_policy::OfferId::FEED_PMS_HLS,
+    ));
+    assert_eq!(dispatch_live_refusal_conversion_with(&mut ps_fhd, true), RecoveryDispatch::Refused);
+    drop(rx_fhd);
+    drop(_g2);
+
+    // An undescribed planned live conversion (`(0, 0)`, which declared 4K60) must also drop to
+    // 1080p under `FEED_REFUSAL_VIDEO` on a numbered pipeline refusal.
+    let mut ps_unk = PlaybackSession::IDLE;
+    let _g3 = fresh_registry(&mut ps_unk);
+    restore_quality(Quality::Auto);
+    let unk_hevc = r#"{"MediaContainer":{"Metadata":[{"Media":[{"videoCodec":"hevc","audioCodec":"aac","Part":[{"key":"/livetv/sessions/9b9fe727-0000-46db-b94c-ef512e3e61d2/cid-live/index.m3u8?offset=-1.000000","decision":"directplay"}]}]}]}}"#.to_owned();
+    let (port_unk, rx_unk) = live_pms_custom(false, unk_hevc, Some(LIVE_TRANSCODED));
+    let sid_unk = plx_plex::plex::register_for_test("route-live-unk-lower", "127.0.0.1", port_unk, "tok-live", "cid-live");
+    let mut meta_unk = plx_data::stores::metadata::MetadataStore::default();
+    assert!(request_live(&mut ps_unk, &mut meta_unk, plx_os::devcaps::caps(), sid_unk, "7",
+        "C101.242.ersatztv.org", "Undescribed HEVC Channel"));
+    assert!(wait_resolve_workers_for_test(Duration::from_secs(10)));
+    let plan_unk = pump_play(&mut ps_unk, &mut meta_unk).expect("the tune lands");
+    settle_plan_start_in_unit_test(&mut ps_unk, plan_unk.route_start);
+    assert!(ps_unk.backend_planned_feed_allowed());
+    assert!(ps_unk.backend_offer_admitted(
+        plx_playback_contract::BackendKind::Feed,
+        crate::route::backend_policy::OfferId::FEED_PMS_HLS,
+    ));
+    assert_eq!(sink_max_raster(&ps_unk), (0, 0));
+    assert!(matches!(dispatch_live_refusal_conversion_with(&mut ps_unk, true), RecoveryDispatch::Flying { .. }));
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let landing_unk = loop {
+        if let Some(landing) = take_ready_recovery_flight(&mut ps_unk) {
+            break landing;
+        }
+        assert!(std::time::Instant::now() < deadline, "the undescribed 1080p recovery never landed");
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    assert!(matches!(landing_unk.verdict, RecoveryVerdict::Install));
+    assert_eq!(ps_unk.planned_feed_offer(), Some(crate::route::backend_policy::OfferId::FEED_REFUSAL_VIDEO));
+    assert!(ps_unk.backend_planned_feed_allowed());
+    assert_eq!(sink_max_raster(&ps_unk), (1920, 1080));
+    drop(rx_unk);
+}
+
+/// **A 4K H.264 Live TV direct play refused by the pipeline (`num=601`) converts directly under
+/// the 1080p ceiling on its first (and only) live conversion flight.**
+#[test]
+fn live_4k_direct_play_refusal_converts_at_1080p_ceiling() {
+    use std::time::Duration;
+    const LIVE_TRANSCODED_1080P: &[u8] = br#"{"MediaContainer":{"Metadata":[{"Media":[{"width":1920,"height":1080,"Part":[{"decision":"transcode","Stream":[{"streamType":1,"codec":"h264","width":1920,"height":1080},{"streamType":2,"codec":"aac"}]}]}]}]}}"#;
+    let live_h264_4k = r#"{"MediaContainer":{"Metadata":[{"Media":[{"videoCodec":"h264","audioCodec":"aac","width":3840,"height":2160,"Part":[{"key":"/livetv/sessions/9b9fe727-0000-46db-b94c-ef512e3e61d2/cid-live/index.m3u8?offset=-1.000000","decision":"directplay"}]}]}]}}"#.to_owned();
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    restore_quality(Quality::Auto);
+    let (port, rx) = live_pms_custom(false, live_h264_4k, Some(LIVE_TRANSCODED_1080P));
+    let sid = plx_plex::plex::register_for_test("route-live-4k-dp", "127.0.0.1", port, "tok-live", "cid-live");
+    let mut meta = plx_data::stores::metadata::MetadataStore::default();
+    assert!(request_live(&mut ps, &mut meta, plx_os::devcaps::caps(), sid, "7",
+        "C101.242.ersatztv.org", "4K H264 Channel"));
+    assert!(wait_resolve_workers_for_test(Duration::from_secs(10)));
+    let plan = pump_play(&mut ps, &mut meta).expect("the tune lands");
+    settle_plan_start_in_unit_test(&mut ps, plan.route_start);
+    assert!(ps.backend_planned_feed_allowed());
+    assert!(ps.backend_offer_admitted(
+        plx_playback_contract::BackendKind::Feed,
+        crate::route::backend_policy::OfferId::FEED_ORIGINAL,
+    ));
+    assert_eq!(sink_max_raster(&ps), (3840, 2160));
+    assert!(matches!(dispatch_live_refusal_conversion_with(&mut ps, true), RecoveryDispatch::Flying { .. }));
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let landing = loop {
+        if let Some(landing) = take_ready_recovery_flight(&mut ps) {
+            break landing;
+        }
+        assert!(std::time::Instant::now() < deadline, "the conversion never landed");
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    assert!(matches!(landing.verdict, RecoveryVerdict::Install));
+    assert!(ps.backend_planned_feed_allowed());
+    assert_eq!(sink_max_raster(&ps), (1920, 1080));
+    assert!(hls_abr_control(&ps).is_none());
+    let reqs: Vec<String> = std::iter::from_fn(|| rx.recv_timeout(Duration::from_millis(500)).ok()).collect();
+    assert!(!reqs.iter().any(|r| r.starts_with("GET /video/:/transcode/universal/stop?")),
+        "a live direct play has no physical transcoder to stop: {reqs:?}");
+    assert!(reqs.iter().any(|r| {
+        r.starts_with("GET /video/:/transcode/universal/decision?")
+            && query_param(r, "directPlay") == Some("0")
+            && query_param(r, "videoResolution") == Some("1920x1080")
+    }), "must cap the refusal conversion to 1920x1080: {reqs:?}");
+}
+
 /// **The converted channel's master opens.** Maintainer's webOS 4.5 retest of `d430c7e61` (PR #993):
 /// the conversion passed the Feed door, then the reader refused PMS's master with `invalid playlist
 /// URI: empty path component`, because the flight sent the DVR path as `session=` too and PMS names
@@ -2177,6 +2574,214 @@ fn a_full_stop_retires_the_live_request_but_replacement_keeps_its_descriptor() {
         assert!(matches!(dispatch_refusal_conversion(&mut ps, 0, video), RecoveryDispatch::Refused));
     }
     crate::player::stop_playback(&mut ps, &mut adapter);
+}
+
+const LIVE_TRANSCODED_VIDEO_ONLY: &[u8] = br#"{"MediaContainer":{"Metadata":[{"Media":[{"Part":[{
+    "decision":"transcode","Stream":[{"streamType":1,"codec":"h264"}]
+    }]}]}]}}"#;
+
+const LIVE_TRANSCODED_EMPTY_AUDIO_CODEC: &[u8] = br#"{"MediaContainer":{"Metadata":[{"Media":[{"Part":[{
+    "decision":"transcode","Stream":[{"streamType":1,"codec":"h264"},{"streamType":2,"codec":""}]
+    }]}]}]}}"#;
+
+fn live_decided_video_only(video: &str) -> String {
+    format!(
+        r#"{{"MediaContainer":{{"Metadata":[{{"Media":[{{"videoCodec":"{video}","Part":[{{"key":"/livetv/sessions/9b9fe727-0000-46db-b94c-ef512e3e61d2/cid-live/index.m3u8?offset=-1.000000","decision":"directplay","Stream":[{{"streamType":1,"codec":"{video}"}}]}}]}}]}}]}}}}"#
+    )
+}
+
+fn live_pms_custom(
+    decision_refused: bool,
+    live_decided: String,
+    transcoded_body: Option<&'static [u8]>,
+) -> (i32, std::sync::mpsc::Receiver<String>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port() as i32;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while std::time::Instant::now() < deadline {
+            match plx_base::testnet::accept(&listener) {
+                Ok((mut socket, _)) => {
+                    let first = drain_http(&mut socket);
+                    let decision = first.starts_with("GET /video/:/transcode/universal/decision?");
+                    let transcode_decision = decision && query_param(&first, "directPlay") == Some("0");
+                    if first.starts_with("GET /video/:/transcode/universal/ping?") {
+                        write_status(&mut socket, 404);
+                    } else if decision && (decision_refused || (transcode_decision && transcoded_body.is_none())) {
+                        // PMS 1.43.3 on the TV, 2026-10-21: "unable to find a matching profile".
+                        write_status(&mut socket, 400);
+                    } else {
+                        let body = if first.starts_with("POST /livetv/dvrs/7/channels/C101.242.ersatztv.org/tune") {
+                            LIVE_TUNED
+                        } else if transcode_decision {
+                            transcoded_body.expect("checked above")
+                        } else if decision {
+                            live_decided.as_bytes()
+                        } else {
+                            EMPTY_MC
+                        };
+                        write_json(&mut socket, body);
+                    }
+                    if tx.send(first).is_err() {
+                        return;
+                    }
+                }
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(4)),
+            }
+        }
+    });
+    (port, rx)
+}
+
+fn live_plan_with_decided(
+    mode: plx_plex::plex::session::DirectPlayMode,
+    decision_refused: bool,
+    live_decided: String,
+    transcoded_body: Option<&'static [u8]>,
+) -> (Plan, Vec<String>) {
+    let mut ps = PlaybackSession::IDLE;
+    let _guard = fresh_registry(&mut ps);
+    let (port, rx) = live_pms_custom(decision_refused, live_decided, transcoded_body);
+    let sid = plx_plex::plex::register_for_test("live-video-only", "127.0.0.1", port, "tok", "cid");
+    let mut env = ResolveEnv::snapshot(&ps, plx_data::stores::metadata::MetadataStore::default().view(), sid, "");
+    let mut caps = (*env.caps).clone();
+    caps.hevc = true;
+    caps.audio = "aac,ac3,eac3".into();
+    env.caps = std::sync::Arc::new(caps);
+    env.direct_play_mode = mode;
+    env.live = Some(LiveTune { dvr: "7".into(), channel: "C101.242.ersatztv.org".into() });
+    let plan = build_stream(&plx_base::task::OffFrame::for_test(), "", "", "", "", &env);
+    let mut requests = Vec::new();
+    while let Ok(line) = rx.recv_timeout(std::time::Duration::from_millis(400)) {
+        requests.push(line);
+    }
+    (plan, requests)
+}
+
+/// Regression for Live TV video-only channels (e.g. broadcast MPEG-TS with H.264 video and zero
+/// audio streams): confirmed video-only H.264 plays directly with empty `acodec` under Auto and
+/// Forced, converts cleanly with empty `acodec` under Disabled or when video requires transcoding,
+/// and missing audio metadata (no `Part.Stream` or an unnamed audio stream) never falsely opens
+/// as video-only.
+#[test]
+fn a_video_only_live_channel_direct_plays_or_converts_without_fabricating_audio() {
+    use plx_plex::plex::session::DirectPlayMode;
+
+    // Auto + confirmed H.264 video-only -> direct play, no second /decision, empty acodec.
+    let (plan, requests) = live_plan_with_decided(
+        DirectPlayMode::Auto, false, live_decided_video_only("h264"), Some(LIVE_TRANSCODED_VIDEO_ONLY),
+    );
+    assert!(plan.source_decodable, "H.264 video-only live channel is direct-playable");
+    assert!(plan.url.contains("/cid-live/index.m3u8?"), "{}", plan.url);
+    assert!(plan.tsession.is_empty(), "direct play starts no encoder");
+    assert_eq!((plan.vcodec.as_str(), plan.acodec.as_str()), ("h264", ""));
+    assert_eq!((plan.src_vcodec.as_str(), plan.src_acodec.as_str()), ("h264", ""));
+    assert!(plan.verdict.is_none());
+    assert_eq!(requests.len(), 2, "tune + directPlay=1 decision only: {requests:?}");
+
+    // Forced + confirmed H.264 video-only -> direct play with empty acodec (not as_recorded's aac).
+    let (plan, requests) = live_plan_with_decided(
+        DirectPlayMode::Forced, false, live_decided_video_only("h264"), Some(LIVE_TRANSCODED_VIDEO_ONLY),
+    );
+    assert!(plan.source_decodable);
+    assert!(plan.url.contains("/cid-live/index.m3u8?"), "{}", plan.url);
+    assert_eq!((plan.vcodec.as_str(), plan.acodec.as_str()), ("h264", ""));
+    assert!(plan.verdict.is_none());
+    assert_eq!(requests.len(), 2, "tune + directPlay=1 decision only: {requests:?}");
+
+    // Disabled + confirmed H.264 video-only -> converts via directPlay=0 and keeps empty acodec.
+    let (plan, requests) = live_plan_with_decided(
+        DirectPlayMode::Disabled, false, live_decided_video_only("h264"), Some(LIVE_TRANSCODED_VIDEO_ONLY),
+    );
+    assert!(plan.source_decodable);
+    assert!(plan.url.contains("/start.m3u8?"), "{}", plan.url);
+    assert_eq!(plan.tsession, plan.sess);
+    assert_eq!((plan.vcodec.as_str(), plan.acodec.as_str()), ("h264", ""));
+    assert!(plan.verdict.is_none());
+    assert_eq!(requests.len(), 3, "tune + directPlay=1 + directPlay=0: {requests:?}");
+
+    // Disabled + confirmed H.264 video-only when conversion is refused -> DirectPlayDisabled verdict.
+    let (plan, requests) = live_plan_with_decided(
+        DirectPlayMode::Disabled, false, live_decided_video_only("h264"), None,
+    );
+    assert!(plan.source_decodable);
+    assert!(plan.url.is_empty(), "must not fall back to direct play while Disabled: {}", plan.url);
+    assert_eq!(plan.verdict, Some(PlayVerdict::DirectPlayDisabled));
+    assert!(plan.live.is_some(), "refused plan still owns the recording it tuned");
+    assert_eq!(requests.len(), 3, "tune + directPlay=1 + refused directPlay=0: {requests:?}");
+
+    // Missing metadata (H.264 with omitted audioCodec and NO Part.Stream, or an unnamed audio
+    // stream) must NOT direct-play as video-only: convert instead of opening needAudio:false.
+    let no_streams = String::from_utf8_lossy(LIVE_DECIDED).replace("\"aac\"", "\"\"");
+    let unnamed_audio = r#"{"MediaContainer":{"Metadata":[{"Media":[{"videoCodec":"h264","Part":[{"key":"/livetv/sessions/9b9fe727-0000-46db-b94c-ef512e3e61d2/cid-live/index.m3u8?offset=-1.000000","decision":"directplay","Stream":[{"streamType":1,"codec":"h264"},{"streamType":2,"codec":""}]}]}]}]}}"#.to_owned();
+    for (label, decided) in [("no Part.Stream", no_streams), ("unnamed audio stream", unnamed_audio)] {
+        let (plan, requests) = live_plan_with_decided(
+            DirectPlayMode::Auto, false, decided, Some(LIVE_TRANSCODED),
+        );
+        assert!(!plan.source_decodable, "{label} must stay unknown, not video-only");
+        assert!(plan.url.contains("/start.m3u8?"), "{label}: {}", plan.url);
+        assert_eq!((plan.vcodec.as_str(), plan.acodec.as_str()), ("h264", "aac"), "{label}");
+        assert_eq!(requests.len(), 3, "{label} must ask for conversion: {requests:?}");
+    }
+
+    // Auto + non-HLS video codec (HEVC / MPEG-2) video-only -> converts to H.264 with empty acodec.
+    for vcodec in ["hevc", "mpeg2video"] {
+        let (plan, requests) = live_plan_with_decided(
+            DirectPlayMode::Auto, false, live_decided_video_only(vcodec), Some(LIVE_TRANSCODED_VIDEO_ONLY),
+        );
+        assert!(!plan.source_decodable, "{vcodec} video-only requires conversion");
+        assert!(plan.contract.no_video_copy);
+        assert!(plan.url.contains("/start.m3u8?"), "{vcodec}: {}", plan.url);
+        assert_eq!((plan.vcodec.as_str(), plan.acodec.as_str()), ("h264", ""));
+        assert!(plan.verdict.is_none());
+        assert_eq!(requests.len(), 3, "{vcodec}: {requests:?}");
+    }
+
+    // Malformed transcode decision with a streamType=2 audio stream whose codec is empty must fail
+    // closed (not be mistaken for a video-only broadcast).
+    let (plan, _) = live_plan_with_decided(
+        DirectPlayMode::Auto, false, live_decided_video_only("hevc"), Some(LIVE_TRANSCODED_EMPTY_AUDIO_CODEC),
+    );
+    assert!(plan.url.is_empty(), "empty codec on an existing audio stream must not resolve");
+
+    // VOD `decision_codecs` preserves its existing contract: requires both video and audio codecs.
+    let video_only_mc: plx_plex::plex::MediaContainer =
+        serde_json::from_slice::<plx_plex::plex::Envelope>(LIVE_TRANSCODED_VIDEO_ONLY)
+            .expect("valid fixture")
+            .media_container;
+    assert_eq!(decision_codecs(&video_only_mc), None, "VOD decision_codecs still requires audio");
+}
+
+/// When a video-only Live TV direct play fails at open and falls back to the live universal
+/// transcoder, the conversion installs empty `stream_acodec` rather than fabricating `"aac"`.
+#[test]
+fn a_video_only_live_channel_refusal_conversion_keeps_empty_acodec() {
+    use std::time::Duration;
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let (port, rx) = live_pms_custom(false, live_decided_video_only("h264"), Some(LIVE_TRANSCODED_VIDEO_ONLY));
+    let sid = plx_plex::plex::register_for_test("route-live-vo-conv", "127.0.0.1", port, "tok-live", "cid-live");
+    let mut meta = plx_data::stores::metadata::MetadataStore::default();
+    assert!(request_live(&mut ps, &mut meta, plx_os::devcaps::caps(), sid, "7",
+        "C101.242.ersatztv.org", "Video-only channel"));
+    assert!(wait_resolve_workers_for_test(Duration::from_secs(10)));
+    let plan = pump_play(&mut ps, &mut meta).expect("the video-only tune lands");
+    assert_eq!((stream_vcodec(&ps).as_str(), stream_acodec(&ps).as_str()), ("h264", ""));
+    settle_plan_start_in_unit_test(&mut ps, plan.route_start);
+    assert!(matches!(dispatch_live_refusal_conversion(&mut ps), RecoveryDispatch::Flying { .. }));
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let landing = loop {
+        if let Some(landing) = take_ready_recovery_flight(&mut ps) {
+            break landing;
+        }
+        assert!(std::time::Instant::now() < deadline, "the video-only conversion never landed");
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    assert!(matches!(landing.verdict, RecoveryVerdict::Install));
+    assert_eq!((stream_vcodec(&ps).as_str(), stream_acodec(&ps).as_str()), ("h264", ""));
+    drop(rx);
 }
 
 /// **Try again plays the pick it was made for, through the real stop**: the viewer's pick on the failure

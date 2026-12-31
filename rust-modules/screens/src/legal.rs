@@ -1409,7 +1409,7 @@ mod tests {
             let _guard = language_on_this_thread_for_test(language);
             let tag = language.tag();
             for page in Page::ALL.into_iter().map(|p| (p.title(), p.subtitle())).chain([(
-                plx_os::i18n::msg::settings_about_title(), plx_os::i18n::msg::settings_about_subtitle())])
+                plx_os::i18n::msg::settings_about_heading(), plx_os::i18n::msg::settings_about_subtitle())])
             {
                 let (title, subtitle) = page;
                 let h = layout.title_view(title).with_measure(&ShippedMeasure).measure_h(layout.narrative.w);
@@ -1460,5 +1460,27 @@ mod tests {
             }
         }
         assert!(out.is_empty(), "{}", out.join("\n"));
+    }
+
+    #[test]
+    fn about_page_uses_plyn_while_non_pl_be_row_keeps_ascii() {
+        use plx_os::i18n::{language_on_this_thread_for_test, SHIPPED};
+        let _serial = plx_base::testlock::serial();
+        for language in SHIPPED {
+            let _guard = language_on_this_thread_for_test(language);
+            let tag = language.tag();
+            let row_title = plx_os::i18n::msg::settings_about_title();
+            if matches!(tag, "pl" | "be") {
+                assert!(row_title.contains("Płyń"), "{tag} settings.about.title should use Płyń: {row_title:?}");
+                assert!(!row_title.contains("Plyn"), "{tag} settings.about.title should not use Plyn: {row_title:?}");
+            } else {
+                assert!(row_title.contains("Plyn"), "{tag} settings.about.title should keep Plyn: {row_title:?}");
+                assert!(!row_title.contains("Płyń"), "{tag} settings.about.title should not use Płyń: {row_title:?}");
+            }
+            let page = DocumentPage::about(EntryId(0));
+            assert_eq!(page.title, "Płyń", "{tag} About page title should be Płyń");
+            let body = plx_os::i18n::msg::settings_about_body("abc1234", "1.0.0");
+            assert!(body.contains("Płyń"), "{tag} settings.about.body should use Płyń: {body:?}");
+        }
     }
 }

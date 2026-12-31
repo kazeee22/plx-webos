@@ -38,6 +38,18 @@ pub fn store_fed_totals(video: i64, audio: i64) {
     ATOT.store(audio, Ordering::Relaxed);
 }
 
+/// Set the demuxer's receiver passthrough mode for host FFmpeg integration tests.
+#[cfg(feature = "test-support")]
+pub fn set_receiver_plan_for_test(plan: &plx_playback_contract::feed::ReceiverAudioPlan) {
+    crate::ff::set_receiver_plan(plan);
+}
+
+/// HBR carrier chunk size in bytes for host FFmpeg integration tests.
+#[cfg(feature = "test-support")]
+pub fn hbr_carrier_bytes_for_test() -> usize {
+    crate::ff::receiver::CARRIER_BYTES
+}
+
 pub fn reset_fed_counters() {
     VTOT.store(0, Ordering::Relaxed);
     ATOT.store(0, Ordering::Relaxed);
@@ -231,6 +243,7 @@ pub struct NativePrepared {
     /// its [`crate::dv_start::Guard`].
     pub(crate) dv_landing: plx_playback_contract::feed::DvLandingPlan,
     pub(crate) hbr_carrier: bool,
+    pub(crate) no_audio: bool,
 }
 
 impl NativePrepared {
@@ -246,6 +259,7 @@ impl NativePrepared {
         side_reader: Box<dyn SideReaderPort>,
         dv_landing: plx_playback_contract::feed::DvLandingPlan,
         hbr_carrier: bool,
+        no_audio: bool,
     ) -> Result<Self, PrepareRefusal> {
         let clock_start = ClockStartGuard::arm(shared, user_held, seek_preroll).ok_or_else(|| {
             plx_base::eventlog::log("start_bufferfeed: clock state is not idle (refusing overlapping start)");
@@ -257,7 +271,7 @@ impl NativePrepared {
         })?;
         Ok(Self {
             open, sample, stream, payload_c, audio_lead, clock_start, native_start,
-            user_held, side_reader, dv_landing, hbr_carrier,
+            user_held, side_reader, dv_landing, hbr_carrier, no_audio,
         })
     }
 
@@ -309,7 +323,11 @@ pub fn arm_live_clock_prime(eng: &mut Engine) {
     let shared = eng.shared;
     let presented = shared.pres_fed.load(Ordering::Relaxed);
     eng.seek_base_pts = if presented == PRES_NONE {
-        eng.max_fed_video_pts.min(eng.max_fed_audio_pts.max(0))
+        if shared.load_no_audio.load(Ordering::Acquire) {
+            eng.max_fed_video_pts
+        } else {
+            eng.max_fed_video_pts.min(eng.max_fed_audio_pts.max(0))
+        }
     } else {
         presented
     };
@@ -371,7 +389,7 @@ pub fn launch_native_open(
     hooks: &LaunchHooks,
 ) -> Result<(), ()> {
     let NativePrepared { mut open, sample, stream, payload_c, audio_lead, clock_start, native_start,
-        user_held, mut side_reader, dv_landing, hbr_carrier } = prepared;
+        user_held, mut side_reader, dv_landing, hbr_carrier, no_audio } = prepared;
     let shared = feed.shared();
     // fd = -1 (CLOSED) so a teardown before/without http_open doesn't close(0)
     let mut hs = plx_net::stream::http_stream_boxed();
@@ -482,6 +500,7 @@ pub fn launch_native_open(
     // spawned and the media thread exists: it waits for the demuxer's first keyframe before it
     // reads anything. (Its ownership flag was set before the demux spawn, below.)
     side_reader.start_after_load_spawn();
+    shared.load_no_audio.store(no_audio, Ordering::Release);
 
     let (lead_at_start, lead_pending) = audio_lead.at_engine_start();
     let eng = Engine {
@@ -1386,9 +1405,15 @@ pub fn try_prime(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks
     let playable_abuf = (playable_audio_high - audio_base).max(0);
     // An A/V stream requires both lanes even while audio is temporarily empty. Only a segment the
     // demuxer proved audioless may use the video-only escape; `abuf <= 0` alone is starvation, not
-    // evidence that no audio exists.
-    let audio_expected = shared.hls_audio_expected.load(Ordering::Acquire) || playable_abuf > 0;
-    let decoder_ready = if audio_expected {
+    // evidence that no audio exists. When the Load itself declared no audio ES (`load_no_audio`,
+    // i.e. `needAudio:false`), video's own `PRIME_NS` is enough and there is no audio lane to wait
+    // 2.5 s for.
+    let load_no_audio = shared.load_no_audio.load(Ordering::Acquire);
+    let audio_expected =
+        !load_no_audio && (shared.hls_audio_expected.load(Ordering::Acquire) || playable_abuf > 0);
+    let decoder_ready = if load_no_audio {
+        accepted_vbuf >= PRIME_NS
+    } else if audio_expected {
         accepted_vbuf >= PRIME_NS && accepted_abuf >= PRIME_AUDIO_NS
     } else {
         accepted_vbuf >= PRIME_VIDEO_MAX_NS
@@ -1823,18 +1848,24 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
         // Skipped while priming (to reach PRIME_NS before Play; the per-tick slice below is waived
         // until the lane holds its prime depth, then spreads the rest). Each lane's queue is
         // pts-ordered, so if the head is over budget everything behind it is too; breaking is right.
+        let clock_raw = shared.pres_fed.load(Ordering::Relaxed);
         let pres = eng.feed_pace.reference_at(
-            shared.pres_fed.load(Ordering::Relaxed),
+            clock_raw,
             crate::shared::vclock_ms(),
             shared.applied_rate_permille.load(Ordering::Relaxed),
         );
+        // A late first picture needs a full decode window before the clock can advance.
+        if es == 1 && key != 0 && VTOT.load(Ordering::Relaxed) == 0 {
+            eng.feed_pace.opening_video_pts = fp;
+        }
         if !eng.prime_play {
             let budget = if es == 1 {
                 MAX_FEED_AHEAD_NS
             } else {
                 MAX_FEED_AHEAD_NS + AUDIO_SLACK_NS
             };
-            if pres != PRES_NONE && fp - pres > budget {
+            let base = if es == 1 && clock_raw == 0 { pres.max(eng.feed_pace.opening_video_pts) } else { pres };
+            if base != PRES_NONE && fp - base > budget {
                 shared.dg_feed_state.store(4, Ordering::Relaxed); // waiting for a frame
                 break;
             }
@@ -2252,17 +2283,58 @@ pub fn load_audio_with_receiver(
 
 
 
+/// Build a streamed BUFFERSTREAM Load payload through the shared [`crate::build_av_payload`].
+///
+/// `crate::build_av_payload` lives in `play-feed/src/lib.rs`, which is certificate-pinned in
+/// `ci/proofs/serde-json-immutable.json`. Rather than copying any video-building rules (codec,
+/// sink envelope, source frame-rate rational, `adaptiveResolution`, `DolbyHdrInfo`), a video-only
+/// Load (`audio == None`) delegates straight to `crate::build_av_payload` with audio facts cleared
+/// and then strips only the four audio-lane fields that distinguish [`crate::PAYLOAD_V`] from
+/// [`crate::PAYLOAD_AV`].
+pub fn build_stream_payload_from_facts(
+    facts: &crate::PayloadFacts, video: &str, audio: Option<&str>, env: crate::SinkEnvelope,
+    rate: i32, options: crate::PayloadOptions,
+) -> String {
+    let video_only;
+    let (facts, audio_name) = match audio {
+        Some(ac) => (facts, ac),
+        None => {
+            video_only = crate::PayloadFacts {
+                pcm: None,
+                receiver: plx_playback_contract::feed::ReceiverAudioPlan::Standard,
+                max_raster: facts.max_raster,
+                fps: facts.fps,
+                dv: facts.dv,
+                immersive: false,
+                force_direct_play: facts.force_direct_play,
+            };
+            (&video_only, "")
+        }
+    };
+    let built = crate::build_av_payload(facts, video, audio_name, env, rate, options);
+    for line in built.notices {
+        plx_base::eventlog::log(&line);
+    }
+    if audio.is_some() {
+        built.json
+    } else {
+        built
+            .json
+            .replace(r#","audio":"""#, "")
+            .replace(
+                r#""srcBufferLevelAudio":{"minimum":1,"maximum":1048576}"#,
+                r#""srcBufferLevelAudio":{"minimum":1,"maximum":32768}"#,
+            )
+            .replace(r#""needAudio":true"#, r#""needAudio":false"#)
+            .replace(r#""lowDelayMode":false"#, r#""lowDelayMode":true"#)
+    }
+}
+
 pub fn build_av_payload_from_facts(
     facts: &crate::PayloadFacts, video: &str, audio: &str, env: crate::SinkEnvelope, rate: i32,
     options: crate::PayloadOptions,
 ) -> String {
-    let built = crate::build_av_payload(
-        facts, video, audio, env, rate, options,
-    );
-    for line in built.notices {
-        plx_base::eventlog::log(&line);
-    }
-    built.json
+    build_stream_payload_from_facts(facts, video, Some(audio), env, rate, options)
 }
 
 
@@ -2347,8 +2419,9 @@ pub fn prepare_native_open(
     // For a streamed direct-play/transcode, pick the Load codecs from the item: video H264 vs
     // H265 (native HEVC direct-play), audio AC3/EAC3/AAC/DTS. (The local sample paths keep their
     // fixed payloads.)
-    // dev A/B: /tmp/plxnative-noaudio feeds video only (needAudio:false + skip es=2) to isolate
-    // whether the audio ES (E-AC3/Atmos) is what stalls the sink on 4K HEVC.
+    // Video-only streams (empty `audio_codec`, e.g. a video-only Live TV broadcast) use the same
+    // `needAudio:false` / `PAYLOAD_V` path as the dev `/tmp/plxnative-noaudio` switch.
+    let no_audio = no_audio || (stream && open.as_ref().is_some_and(|o| o.audio_codec.is_empty()));
     crate::set_feed_audio(!no_audio);
     let stream_payload;
     // Every arm below assigns this — the static payloads through `static_envelope`, the streamed
@@ -2377,6 +2450,7 @@ pub fn prepare_native_open(
     // it back to 1x.
     shared.applied_rate_permille.store(session_rate, Ordering::Relaxed);
     crate::ff::set_receiver_plan(&plx_playback_contract::feed::ReceiverAudioPlan::Standard);
+    crate::set_pcm_out(None, false);
     if session_rate != crate::shared::RATE_NORMAL {
         plx_base::eventlog::log(&format!("speed: this Load plays at {session_rate} (audio decoded in the app, fed as PCM)"));
     }
@@ -2404,16 +2478,16 @@ pub fn prepare_native_open(
         shared.dg_load_v.store(lv.diag_code(), Ordering::Relaxed);
         if no_audio {
             shared.dg_load_a.store(0, Ordering::Relaxed);
-            // A static payload declares its own envelope; say so on the `load:` line.
-            sink_env = crate::static_envelope(lv);
-            match lv {
-                crate::LoadVideo::H264 => crate::PAYLOAD_V,
-                crate::LoadVideo::H265 => crate::PAYLOAD_H265,
-                crate::LoadVideo::Av1 | crate::LoadVideo::Vp9 => {
-                    stream_payload = crate::renamed_static_payload(lv);
-                    stream_payload.as_str()
-                }
-            }
+            sink_env = sink_envelope_now(&open.feed_payload, lv, session_rate);
+            stream_payload = build_stream_payload_from_facts(
+                &open.feed_payload,
+                lv.payload_name(),
+                None,
+                sink_env,
+                session_rate,
+                open.payload_options,
+            );
+            &stream_payload
         } else {
             // LG's pipeline names E-AC3 "AC3 PLUS" (Dolby Digital Plus), NOT "EAC3" — the
             // wrong string leaves the audio ES unconfigured, and with audioSync the video
@@ -2501,7 +2575,7 @@ pub fn prepare_native_open(
             // path and is false here for every streamed HEVC playback (device-measured 2026-09-03:
             // three HEVC cells declared FHD before this read the right flag).
             sink_env = sink_envelope_now(&open.feed_payload, lv, session_rate);
-            let av = build_av_payload_from_facts(&open.feed_payload, lv.payload_name(), ac, sink_env, session_rate, open.payload_options);
+            let av = build_stream_payload_from_facts(&open.feed_payload, lv.payload_name(), Some(ac), sink_env, session_rate, open.payload_options);
             stream_payload = if ac == "OPUS" {
                 let channels = open.audio_channels;
                 let Some(p) = crate::with_opus_info(&av, channels) else {
@@ -2560,7 +2634,7 @@ pub fn prepare_native_open(
 
     NativePrepared::arm(
         shared, open, sample, stream, payload_c, audio_lead,
-        user_held, seek_preroll, side_reader, dv_landing, hbr_carrier,
+        user_held, seek_preroll, side_reader, dv_landing, hbr_carrier, no_audio,
     )
 }
 
@@ -3337,5 +3411,483 @@ mod receiver_open_tests {
         crate::ff::receiver_carrier::active_carrier().disarm();
         drop(prepared);
         crate::ff::set_receiver_plan(&plx_playback_contract::feed::ReceiverAudioPlan::Standard);
+    }
+
+    #[test]
+    fn video_only_stream_open_uses_payload_v_and_primes_without_audio() {
+        let _serial = plx_base::testlock::serial();
+        let mt = unsafe { MainThread::assume() };
+        let prepare_hooks = PrepareHooks {
+            sink: capturing_sink,
+            on_exported_window_create: no_window,
+            load_refusal_latch: 0,
+            receiver_lease_refused_latch: 0,
+            receiver_seam_unavailable_latch: 0,
+            side_reader_job: &NO_SIDE_JOB,
+        };
+        // Seed stale PCM state from an earlier track to prove a video-only open clears it.
+        crate::set_pcm_out(Some(crate::ff_pcm::PcmOut::exact(48_000, 16, 2)), true);
+
+        let mut vo_open = dts_core_open();
+        vo_open.path = "/livetv/sessions/vo/cid/index.m3u8?offset=-1.000000".into();
+        vo_open.video_codec = "h264".into();
+        vo_open.audio_codec = String::new();
+        vo_open.audio_channels = 0;
+        vo_open.receiver = plx_playback_contract::feed::ReceiverAudioPlan::Standard;
+        vo_open.feed_payload.pcm = None;
+        vo_open.feed_payload.receiver = plx_playback_contract::feed::ReceiverAudioPlan::Standard;
+        vo_open.feed_payload.max_raster = (1920, 1080);
+        vo_open.feed_payload.fps = 50.0;
+
+        TEST_SHARED.reset_session();
+        let prepared = prepare_native_open(
+            &mt,
+            &TEST_SHARED,
+            false,
+            false,
+            Some(vo_open),
+            None,
+            false,
+            crate::shared::RATE_NORMAL,
+            Box::new(NoSideReader),
+            false, // no_audio dev trigger is OFF — video-only must come from empty audio_codec
+            plx_playback_contract::feed::DvLandingPlan::INERT,
+            &prepare_hooks,
+        )
+        .expect("video-only stream with empty audio_codec must prepare instead of refusing");
+
+        assert!(prepared.no_audio, "empty audio_codec must arm no_audio on NativePrepared");
+        let load_json = prepared.payload_c.to_str().expect("UTF-8 Load JSON");
+        let parsed: serde_json::Value = serde_json::from_str(load_json).expect("valid Load JSON");
+        let option = &parsed["args"][0]["option"];
+        assert_eq!(option["needAudio"], false, "video-only Load must declare needAudio:false");
+        let contents = &option["externalStreamingInfo"]["contents"];
+        let codec = &contents["codec"];
+        assert_eq!(codec["video"], "H264");
+        assert!(codec.get("audio").is_none(), "video-only Load must omit codec.audio");
+        let adaptive = &option["adaptiveStreaming"];
+        assert_eq!(adaptive["maxWidth"], 1920);
+        assert_eq!(adaptive["maxHeight"], 1080);
+        assert_eq!(adaptive["maxFrameRate"], 50, "1080p50 video-only stream must keep 50 fps ceiling");
+        assert_eq!(adaptive["adaptiveResolution"], true);
+        let es_info = &contents["esInfo"];
+        assert_eq!(es_info["videoFpsValue"], 50);
+        assert_eq!(es_info["videoFpsScale"], 1);
+        assert_eq!(TEST_SHARED.dg_load_a.load(Ordering::Relaxed), 0);
+
+        // With default H.264 1080p30 static envelope and no fps/dv facts, the shared builder's
+        // video-only output matches firmware-verified `PAYLOAD_V` byte-for-byte.
+        let baseline_facts = crate::PayloadFacts {
+            pcm: None,
+            receiver: plx_playback_contract::feed::ReceiverAudioPlan::Standard,
+            max_raster: (1920, 1080),
+            fps: 0.0,
+            dv: None,
+            immersive: false,
+            force_direct_play: false,
+        };
+        assert_eq!(
+            build_stream_payload_from_facts(
+                &baseline_facts,
+                "H264",
+                None,
+                crate::static_envelope(crate::LoadVideo::H264),
+                crate::shared::RATE_NORMAL,
+                crate::PayloadOptions { with_fps: true, suppress_dv_node: false },
+            ),
+            crate::PAYLOAD_V,
+            "video-only builder must match static PAYLOAD_V byte-for-byte at the 1080p30 baseline"
+        );
+        assert!(!crate::ff::FEED_AUDIO.load(Ordering::Relaxed));
+        assert_eq!(crate::ff::pcm_out(), None, "stale PCM config must not leak into video-only open");
+
+        // Drive priming on a 1 s video-only HLS segment (1000 ms >= PRIME_NS 700 ms,
+        // < PRIME_VIDEO_MAX_NS 2500 ms) with zero audio AUs: must start Play without stalling.
+        let mut aqv = aq::aq_new(256 * 1024);
+        let aqa = aq::aq_new(64 * 1024);
+        let aqv_p: *mut aq::AuQueue = &mut *aqv;
+        let frame = [0x00, 0x00, 0x00, 0x01, 0x65, 0x88];
+        for i in 0..=25i64 {
+            assert_eq!(
+                aq::aq_push(aqv_p, frame.as_ptr(), frame.len() as c_int, i * 40_000_000, c_int::from(i == 0), 1),
+                0
+            );
+        }
+        TEST_SHARED.pts_shift.store(0, Ordering::Relaxed);
+        TEST_SHARED.pres_fed.store(PRES_NONE, Ordering::Relaxed);
+        TEST_SHARED.hls_audio_expected.store(false, Ordering::Release);
+        TEST_SHARED.hls_prime_runway_ms.store(200, Ordering::Relaxed);
+        TEST_SHARED.load_no_audio.store(true, Ordering::Release);
+
+        let mut eng = Engine {
+            shared: &TEST_SHARED,
+            attempt: plx_playback_contract::AttemptId::new(3, 1),
+            native_epoch: prepared.native_start.epoch(),
+            stage: Stage::Streaming,
+            video_info_sent: true,
+            bound_at_frames: None,
+            placed_src: (0, 0),
+            eos_pushed: false,
+            rebase_pending: false,
+            rebase_drops: 0,
+            seek_armed_at: 0,
+            segment_landing: None,
+            seek_retries: 0,
+            flushed: false,
+            presentation_rearm_pending: false,
+            progressive_hold: crate::feed_state::ProgressiveHoldWatch::default(),
+            hls_debt: crate::feed_state::ProgressiveHoldWatch::default(),
+            hls_video_headroom_granted: false,
+            max_fed_video_pts: 0,
+            max_fed_audio_pts: 0,
+            audio_start_fp: None,
+            audio_stale_dropped: 0,
+            pcm_sink_lead_ns: 0,
+            pcm_lead_pending: false,
+            feed_pace: FeedPace::default(),
+            seek_base_pts: 0,
+            prime_play: true,
+            startup_controlled: true,
+            startup_user_held: false,
+            startup_play_commanded: true,
+            startup_first_play_done: false,
+            startup_play_refused: false,
+            startup_immediate_play: false,
+            aq_video: Some(aqv),
+            aq_audio: Some(aqa),
+            hs: plx_net::stream::http_stream_boxed(),
+            pending_video: None,
+            pending_audio: None,
+            payload: prepared.payload_c.clone(),
+            source: crate::feed_state::Source::Stream,
+            stream_th: None,
+            load_th: None,
+            side_reader: Box::new(NoSideReader),
+            preview_abandon: false,
+            era_watch: crate::era_callbacks::Watch::new(),
+            dv_start: crate::dv_start::Guard::from_plan(
+                plx_playback_contract::feed::DvLandingPlan::INERT,
+                None,
+            ),
+            hbr_carrier: false,
+        };
+        let feed_hooks = FeedHooks {
+            sink: capturing_sink,
+            mirror_playstate: no_mirror,
+            mute_for_preroll: no_mute,
+            feed_clock_us: zero_clock_us,
+        };
+        let transport = Transport::new();
+        // Control check: an A/V Load (load_no_audio=false) with 1 s of video and zero audio must
+        // keep waiting for the 2.5 s audio-starvation escape (PRIME_VIDEO_MAX_NS).
+        TEST_SHARED.load_no_audio.store(false, Ordering::Release);
+        feed_both_lanes(&mt, &mut eng, &transport, &feed_hooks);
+        assert!(
+            eng.prime_play,
+            "an A/V Load with 1 s of video and no audio must still wait for PRIME_VIDEO_MAX_NS"
+        );
+
+        // Video-only Load (load_no_audio=true): the already-fed 1 s of video (>= PRIME_NS) primes
+        // immediately without waiting for audio or the 2.5 s escape.
+        TEST_SHARED.load_no_audio.store(true, Ordering::Release);
+        feed_both_lanes(&mt, &mut eng, &transport, &feed_hooks);
+        assert!(
+            !eng.prime_play,
+            "video-only Load must prime and issue Play at PRIME_NS without waiting for audio or 2.5s escape"
+        );
+
+        // Re-arming live clock prime before first presented frame on a video-only Load anchors at
+        // max_fed_video_pts rather than collapsing to max_fed_audio_pts (0).
+        TEST_SHARED.pres_fed.store(PRES_NONE, Ordering::Relaxed);
+        arm_live_clock_prime(&mut eng);
+        assert!(eng.prime_play);
+        assert_eq!(eng.seek_base_pts, eng.max_fed_video_pts);
+        assert!(eng.seek_base_pts > 0);
+
+        drop(eng);
+        drop(prepared);
+        crate::set_feed_audio(true);
+        TEST_SHARED.reset_session();
+    }
+
+    #[test]
+    fn hbr_truehd_post_seek_first_audio_pts_matches_major_sync_chunk_and_anchors_prime() {
+        let _serial = plx_base::testlock::serial();
+        FED_AUDIO.with(|slot| slot.borrow_mut().clear());
+        let mt = unsafe { MainThread::assume() };
+        TEST_SHARED.reset_session();
+        TEST_SHARED.pts_shift.store(0, Ordering::Relaxed);
+        TEST_SHARED.pres_fed.store(0, Ordering::Relaxed);
+        TEST_SHARED.first_audio_pts.store(i64::MIN, Ordering::Release);
+        TEST_SHARED
+            .applied_rate_permille
+            .store(crate::shared::RATE_NORMAL, Ordering::Relaxed);
+
+        let prepare_hooks = PrepareHooks {
+            sink: capturing_sink,
+            on_exported_window_create: no_window,
+            load_refusal_latch: 0,
+            receiver_lease_refused_latch: 19,
+            receiver_seam_unavailable_latch: 20,
+            side_reader_job: &NO_SIDE_JOB,
+        };
+        let mut hbr_open = dts_core_open();
+        hbr_open.audio_codec = "truehd".into();
+        hbr_open.audio_channels = 8;
+        hbr_open.receiver = plx_playback_contract::feed::ReceiverAudioPlan::HbrTrueHd {
+            output: "external_arc".into(),
+        };
+        hbr_open.feed_payload.pcm = None;
+        hbr_open.feed_payload.receiver = hbr_open.receiver.clone();
+
+        let prepared = prepare_native_open(
+            &mt,
+            &TEST_SHARED,
+            false,
+            false,
+            Some(hbr_open),
+            None,
+            true,
+            crate::shared::RATE_NORMAL,
+            Box::new(NoSideReader),
+            false,
+            plx_playback_contract::feed::DvLandingPlan::INERT,
+            &prepare_hooks,
+        )
+        .expect("HbrTrueHd receiver open prepares cleanly");
+        let native_epoch = prepared.native_start.epoch();
+        crate::ff::receiver_carrier::active_carrier().arm_with_lease(native_epoch, None);
+        let mut aqv = aq::aq_new(64 * 1024);
+        let mut aqa = aq::aq_new(2 * 1024 * 1024);
+        let aqv_p: *mut aq::AuQueue = &mut *aqv;
+        let aqa_p: *mut aq::AuQueue = &mut *aqa;
+
+        struct MirrorMedia(&'static PhysicalShared);
+        impl plx_playback_contract::demux::DemuxMedia for MirrorMedia {
+            fn publish(&mut self, effect: plx_playback_contract::demux::DemuxEffect) {
+                if let plx_playback_contract::demux::DemuxEffect::FirstAudioPts(pts) = effect {
+                    self.0.first_audio_pts.store(pts, Ordering::Release);
+                }
+            }
+            fn record(&self, _line: &str) {}
+        }
+
+        // Simulate a seek epoch at 30 s where pre-major-sync TrueHD AUs arrive at T_0 = 30 s
+        // and the first major sync arrives at T_1 > seek_base_pts + PRIME_AUDIO_NS (also past
+        // the stale-ahead threshold relative to max_fed_video_pts).
+        let seek_base_pts = 30_000_000_000_i64;
+        let t0 = seek_base_pts;
+        let t1 = seek_base_pts + PRIME_AUDIO_NS + 10_000_000_000;
+
+        let mut packer = crate::ff::receiver::Mat::default();
+        let mut headroom = crate::ff::PreAudioHeadroom::default();
+        let mut media = MirrorMedia(&TEST_SHARED);
+        let gate = crate::ff::audio_push_gate(aqv_p, 0);
+
+        let non_sync = [0x00, 0x05, 0x00, 0x28, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66];
+        for i in 0..10_i64 {
+            let chunks =
+                crate::ff::pack_receiver_hbr_truehd_packet(&mut packer, &non_sync, t0 + i * 833_333, false)
+                    .unwrap();
+            assert_eq!(
+                crate::ff::push_progressive_audio_chunks(
+                    aqv_p,
+                    aqa_p,
+                    chunks,
+                    gate,
+                    &mut headroom,
+                    &mut media,
+                    || false,
+                ),
+                0
+            );
+        }
+        assert_eq!(TEST_SHARED.first_audio_pts.load(Ordering::Acquire), i64::MIN);
+
+        let mut input =
+            include_bytes!("../../../tests/fixtures/receiver-truehd-silence.thd").as_slice();
+        let mut pts = t1;
+        while !input.is_empty() {
+            let size = usize::from(u16::from_be_bytes([input[0], input[1]]) & 0xfff) * 2;
+            let (packet, rest) = input.split_at(size);
+            input = rest;
+            let chunks =
+                crate::ff::pack_receiver_hbr_truehd_packet(&mut packer, packet, pts, false).unwrap();
+            assert_eq!(
+                crate::ff::push_progressive_audio_chunks(
+                    aqv_p,
+                    aqa_p,
+                    chunks,
+                    gate,
+                    &mut headroom,
+                    &mut media,
+                    || false,
+                ),
+                0
+            );
+            pts += 833_333;
+        }
+        assert_eq!(TEST_SHARED.first_audio_pts.load(Ordering::Acquire), t1);
+
+        let mut eng = Engine {
+            shared: &TEST_SHARED,
+            attempt: plx_playback_contract::AttemptId::new(1, 1),
+            native_epoch,
+            stage: Stage::Streaming,
+            video_info_sent: true,
+            bound_at_frames: None,
+            placed_src: (0, 0),
+            eos_pushed: false,
+            rebase_pending: false,
+            rebase_drops: 0,
+            seek_armed_at: 0,
+            segment_landing: None,
+            seek_retries: 0,
+            flushed: false,
+            presentation_rearm_pending: false,
+            progressive_hold: crate::feed_state::ProgressiveHoldWatch::default(),
+            hls_debt: crate::feed_state::ProgressiveHoldWatch::default(),
+            hls_video_headroom_granted: false,
+            max_fed_video_pts: seek_base_pts,
+            max_fed_audio_pts: 0,
+            audio_start_fp: None,
+            audio_stale_dropped: 0,
+            pcm_sink_lead_ns: 0,
+            pcm_lead_pending: false,
+            feed_pace: FeedPace::default(),
+            seek_base_pts,
+            prime_play: true,
+            startup_controlled: false,
+            startup_user_held: false,
+            startup_play_commanded: true,
+            startup_first_play_done: false,
+            startup_play_refused: false,
+            startup_immediate_play: false,
+            aq_video: Some(aqv),
+            aq_audio: Some(aqa),
+            hs: plx_net::stream::http_stream_boxed(),
+            pending_video: None,
+            pending_audio: None,
+            payload: prepared.payload_c.clone(),
+            source: Source::Stream,
+            stream_th: None,
+            load_th: None,
+            side_reader: Box::new(NoSideReader),
+            preview_abandon: false,
+            era_watch: crate::era_callbacks::Watch::new(),
+            dv_start: crate::dv_start::Guard::from_plan(
+                plx_playback_contract::feed::DvLandingPlan::INERT,
+                None,
+            ),
+            hbr_carrier: true,
+        };
+        let feed_hooks = FeedHooks {
+            sink: capturing_sink,
+            mirror_playstate: no_mirror,
+            mute_for_preroll: no_mute,
+            feed_clock_us: zero_clock_us,
+        };
+
+        feed_audio_lane(&mt, &mut eng, &feed_hooks);
+        assert_eq!(
+            eng.audio_stale_dropped, 0,
+            "first emitted TrueHD chunk must be admitted via lead_in, not dropped as stale ahead"
+        );
+        assert_eq!(
+            eng.audio_start_fp,
+            Some(t1),
+            "feed_audio_lane must anchor audio_start_fp on the major-sync chunk's PTS"
+        );
+        assert_eq!(FED_AUDIO.with(|slot| slot.borrow().len()), 3);
+        assert_eq!(crate::ff::receiver_carrier::active_carrier().queued_len(), 3);
+        let audio_base = audio_prime_base_pts(eng.audio_start_fp, eng.seek_base_pts);
+        assert_eq!(audio_base, t1);
+        assert!(
+            eng.max_fed_audio_pts - audio_base < PRIME_AUDIO_NS,
+            "3 chunks (64 ms span) past T_1 must not falsely satisfy PRIME_AUDIO_NS"
+        );
+
+        // Repeat with a non-zero post-seek rebase shift (`pts_shift = -seek_base_pts`,
+        // `seek_base_pts = 0`): `opens` matches raw unshifted `pts == first_audio_pts` while
+        // `audio_start_fp` records the rebased `fp = t1 + shift`.
+        drain_aq(&mut eng);
+        FED_AUDIO.with(|slot| slot.borrow_mut().clear());
+        crate::ff::receiver_carrier::active_carrier().disarm();
+        crate::ff::receiver_carrier::active_carrier().arm_with_lease(native_epoch, None);
+        TEST_SHARED.pts_shift.store(-seek_base_pts, Ordering::Relaxed);
+        TEST_SHARED.first_audio_pts.store(i64::MIN, Ordering::Release);
+        eng.seek_base_pts = 0;
+        eng.max_fed_video_pts = 0;
+        eng.max_fed_audio_pts = 0;
+        eng.audio_start_fp = None;
+        eng.audio_stale_dropped = 0;
+        let mut rebased_packer = crate::ff::receiver::Mat::default();
+        let mut rebased_headroom = crate::ff::PreAudioHeadroom::default();
+        let aqv_p2: *mut aq::AuQueue = &mut **eng.aq_video.as_mut().unwrap();
+        let aqa_p2: *mut aq::AuQueue = &mut **eng.aq_audio.as_mut().unwrap();
+        let gate2 = crate::ff::audio_push_gate(aqv_p2, 0);
+        for i in 0..10_i64 {
+            let chunks = crate::ff::pack_receiver_hbr_truehd_packet(
+                &mut rebased_packer,
+                &non_sync,
+                t0 + i * 833_333,
+                false,
+            )
+            .unwrap();
+            assert_eq!(
+                crate::ff::push_progressive_audio_chunks(
+                    aqv_p2,
+                    aqa_p2,
+                    chunks,
+                    gate2,
+                    &mut rebased_headroom,
+                    &mut media,
+                    || false,
+                ),
+                0
+            );
+        }
+        let mut input2 =
+            include_bytes!("../../../tests/fixtures/receiver-truehd-silence.thd").as_slice();
+        let mut pts2 = t1;
+        while !input2.is_empty() {
+            let size = usize::from(u16::from_be_bytes([input2[0], input2[1]]) & 0xfff) * 2;
+            let (packet, rest) = input2.split_at(size);
+            input2 = rest;
+            let chunks =
+                crate::ff::pack_receiver_hbr_truehd_packet(&mut rebased_packer, packet, pts2, false)
+                    .unwrap();
+            assert_eq!(
+                crate::ff::push_progressive_audio_chunks(
+                    aqv_p2,
+                    aqa_p2,
+                    chunks,
+                    gate2,
+                    &mut rebased_headroom,
+                    &mut media,
+                    || false,
+                ),
+                0
+            );
+            pts2 += 833_333;
+        }
+        assert_eq!(TEST_SHARED.first_audio_pts.load(Ordering::Acquire), t1);
+        feed_audio_lane(&mt, &mut eng, &feed_hooks);
+        assert_eq!(eng.audio_stale_dropped, 0);
+        assert_eq!(eng.audio_start_fp, Some(t1 - seek_base_pts));
+        assert_eq!(FED_AUDIO.with(|slot| slot.borrow().len()), 3);
+        assert_eq!(crate::ff::receiver_carrier::active_carrier().queued_len(), 3);
+        let rebased_base = audio_prime_base_pts(eng.audio_start_fp, eng.seek_base_pts);
+        assert_eq!(rebased_base, t1 - seek_base_pts);
+        assert!(eng.max_fed_audio_pts - rebased_base < PRIME_AUDIO_NS);
+
+        drain_aq(&mut eng);
+        crate::aq::aq_destroy(&mut **eng.aq_video.as_mut().unwrap());
+        crate::aq::aq_destroy(&mut **eng.aq_audio.as_mut().unwrap());
+        drop(eng);
+        crate::ff::receiver_carrier::active_carrier().disarm();
+        drop(prepared);
+        crate::ff::set_receiver_plan(&plx_playback_contract::feed::ReceiverAudioPlan::Standard);
+        TEST_SHARED.reset_session();
     }
 }

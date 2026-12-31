@@ -158,7 +158,7 @@ pub fn seed_dev_track_names() {
         audio.len(),
         subs.len()
     ));
-    *SHARED.track_names.lock().unwrap() = TrackNames { audio, subs };
+    *SHARED.track_names_lenient() = TrackNames { audio, subs };
 }
 use std::os::raw::c_int;
 use plx_playback_contract::feed::FeedCommand;
@@ -913,6 +913,13 @@ pub fn state(ps: &crate::route::PlaybackSession) -> PlaybackState {
     // With no Feed composed nothing derives a state but the URI attempt's, answered above.
     if !ps.backends().feed {
         return PlaybackState::Idle;
+    }
+    // The pump's terminal read-out outranks a seek it interrupted: a source that failed between
+    // an in-place seek and its landing leaves the seek in flight for good (nothing lands it), and
+    // the failed Engine is kept or released only by `release_failed_engine`. Ranked below it, the
+    // viewer got a Seeking spinner over a dead Engine and the busy HUD's key rules (0.11.0-rc.3).
+    if ps.readout().state() == PlaybackState::Error {
+        return PlaybackState::Error;
     }
     if ps.readout().seeking() {
         return PlaybackState::Seeking;
@@ -2159,6 +2166,11 @@ pub fn intended_pos_known_ns(ps: &crate::route::PlaybackSession) -> Option<i64> 
             || facts.status == Some(PlaybackState::Playing) {
             if let Some(position) = facts.position_ns { return Some(position); }
         }
+    } else if let Some(target_ns) = ps.readout().unconfirmed_seek_target() {
+        // An unconfirmed Feed seek target (including one interrupted by a terminal Error, where
+        // `state()` outranks `Seeking` and `loading()` is false) still names where the viewer
+        // scrubbed to so `release_failed_engine` and retry preserve their latest target.
+        return Some(target_ns);
     }
     let t = seek_display_ns(ps);
     if loading(ps) && t.is_some() {
@@ -2489,7 +2501,7 @@ pub fn request_subtitle(idx: i32) {
         // while off and HOLDS the image packets it reads instead (`SubTracks::on_packet` in
         // play-feed's `ff_subs.rs`), so a track chosen later decodes the read-ahead window it
         // would otherwise have lost.
-        SHARED.sub_bitmaps.lock().unwrap().clear();
+        SHARED.sub_bitmaps_lenient().clear();
     }
 }
 /// **Does the viewer's colour pick reach the subtitle `codec` names?** The one fact the Subtitles menu's
@@ -2850,7 +2862,7 @@ pub fn push_subtitle_bitmap_until(
     rects: Vec<SubRect>,
     retention: plx_playback_contract::subtitle::CaptionRetention,
 ) {
-    let mut v = SHARED.sub_bitmaps.lock().unwrap();
+    let mut v = SHARED.sub_bitmaps_lenient();
     push_subtitle_bitmap_locked(&mut v, track, start_ns, until_ns, cw, ch, rects, retention);
 }
 
@@ -2860,7 +2872,7 @@ pub(crate) fn push_subtitle_bitmap_for_generation(
     generation: u64, track: i32, start_ns: i64, until_ns: Option<i64>, cw: i32, ch: i32, rects: Vec<SubRect>,
     retention: plx_playback_contract::subtitle::CaptionRetention,
 ) -> bool {
-    let mut v = SHARED.sub_bitmaps.lock().unwrap();
+    let mut v = SHARED.sub_bitmaps_lenient();
     if SHARED.bitmap_generation.load(std::sync::atomic::Ordering::Acquire) != generation { return false; }
     push_subtitle_bitmap_locked(&mut v, track, start_ns, until_ns, cw, ch, rects, retention);
     true
@@ -2923,12 +2935,12 @@ fn push_subtitle_bitmap_locked(
 }
 /// A CLEAR display-set (num_rects==0): close the currently-open cue on this track at `end_ns`.
 pub fn close_subtitle_bitmap(track: i32, end_ns: i64) {
-    let mut v = SHARED.sub_bitmaps.lock().unwrap();
+    let mut v = SHARED.sub_bitmaps_lenient();
     close_subtitle_bitmap_locked(&mut v, track, end_ns);
 }
 
 pub(crate) fn close_subtitle_bitmap_for_generation(generation: u64, track: i32, end_ns: i64) -> bool {
-    let mut v = SHARED.sub_bitmaps.lock().unwrap();
+    let mut v = SHARED.sub_bitmaps_lenient();
     if SHARED.bitmap_generation.load(std::sync::atomic::Ordering::Acquire) != generation { return false; }
     close_subtitle_bitmap_locked(&mut v, track, end_ns);
     true
@@ -2948,7 +2960,7 @@ pub fn active_bitmap_key(now_ns: i64) -> Option<i64> {
     if sel < 0 {
         return None;
     }
-    let v = SHARED.sub_bitmaps.lock().unwrap();
+    let v = SHARED.sub_bitmaps_lenient();
     let lookup_ns = subtitle_clock_ns(now_ns);
     v.iter()
         .rev()
@@ -2960,7 +2972,7 @@ pub fn active_bitmap_key(now_ns: i64) -> Option<i64> {
 /// stays cheap.
 pub fn bitmap_by_key(key: i64) -> Option<(i32, i32, Vec<SubRect>)> {
     let sel = SHARED.desired_sub_idx.load(Relaxed);
-    let v = SHARED.sub_bitmaps.lock().unwrap();
+    let v = SHARED.sub_bitmaps_lenient();
     v.iter()
         .rev()
         .find(|c| c.track == sel && c.start_ns == key)
