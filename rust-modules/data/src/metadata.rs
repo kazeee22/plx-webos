@@ -1751,6 +1751,8 @@ impl EpisodeStreams {
     fn is_legacy(&self) -> bool { matches!(self, Self::LegacyOnDeck) }
 }
 
+fn is_unrated(r: &f64) -> bool { *r <= 0.0 }
+
 #[derive(Default, Clone)]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Detail {
@@ -1777,6 +1779,9 @@ pub struct Detail {
     /// under a Russian title. Empty when the server sent none, which simply means no cross-source
     /// lookup is possible for this item.
     pub guid: String,
+    /// PlxTizen fork: the signed-in user's own stars, 0..10 (0: none).
+    #[serde(default, skip_serializing_if = "is_unrated")]
+    pub user_rating: f64,
     pub is_show: bool,
     pub kind: String, // this item's own type: movie | episode | show | season
     pub show_title: String, // grandparentTitle — the show name, when this item is an episode
@@ -2584,6 +2589,7 @@ fn fetch_detail(client: &'static plx_plex::plex::Client, sid: plx_plex::plex::Se
         rk: rk.to_string(),
         // the portable identity — what "Also available" resolves across the other sources
         guid: it.guid.clone(),
+        user_rating: it.user_rating,
         is_show: it.kind == "show",
         kind: it.kind.clone(),
         show_title: it.grandparent_title.clone(),

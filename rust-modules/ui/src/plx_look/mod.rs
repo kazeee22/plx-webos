@@ -13,6 +13,7 @@ pub mod player;
 pub mod setup;
 pub mod activity;
 pub mod ask;
+pub mod rate;
 pub mod social;
 pub mod themes;
 pub mod title;

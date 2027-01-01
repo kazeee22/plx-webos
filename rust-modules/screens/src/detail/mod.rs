@@ -3699,6 +3699,7 @@ impl DetailScreen {
                         hero::HeroCtl::Restart | hero::HeroCtl::Trailer | hero::HeroCtl::GoToShow | hero::HeroCtl::Version
                         | hero::HeroCtl::AudioSubtitles => hero::face(ctl).map(|f| f.0).unwrap_or_else(|| unreachable!()),
                         hero::HeroCtl::More => plx_ui::icons::Icon::More,
+                        hero::HeroCtl::Rate => plx_ui::icons::Icon::Star,
                         hero::HeroCtl::MarkWatched => plx_ui::icons::Icon::Check,
                         hero::HeroCtl::MarkUnwatched => plx_ui::icons::Icon::Minus,
                         // At either rest the plain face; only a flip in flight layers the fill.
@@ -5016,7 +5017,7 @@ impl DetailScreen {
         // `!hero_set().trailer` and then drive `ELEM_TRAILER` directly to prove `activate_hero`'s
         // handling stays correct even though the disc itself is never shown.)
         let set = hero::HeroSet {
-            audio: false, subtitles: false, summary: false, go_season: false, more: false, together: false, edition: false, activity: false,
+            audio: false, subtitles: false, summary: false, go_season: false, more: false, together: false, edition: false, activity: false, rate: false,
             delete: self.delete_allowed && self.detail(meta).and_then(hero_delete_subject).is_some(),
             play_trailer: self.detail(meta).and_then(hero::trailer_play).is_some(),
             version: self.detail(meta).is_some_and(|d| hero_versions(d).len() >= 2),
@@ -5267,6 +5268,13 @@ impl DetailScreen {
                 let page = if ctl == hero::HeroCtl::Edition { crate::registry::SettingsPage::PlxEditions } else { crate::registry::SettingsPage::PlxActivity };
                 fx.push(Fx::App(AppFx::WatchParty(WatchPartyReq::Social(SocialReq::Show { sid: d.sid, rk: d.rk.clone(), title: d.title.clone(), art: d.art.clone(), poster: d.thumb.clone() }))));
                 fx.push(Fx::App(AppFx::Loop(crate::registry::LoopReq::OpenSettings(page))));
+            }
+            hero::HeroCtl::Rate => {
+                use plx_appkit::{plx_social::SocialReq, watch_party::WatchPartyReq};
+                let Some(d) = self.detail(meta) else { return };
+                let anchor = self.plx_rect(ctl, cx, meta).unwrap_or(Rect::FULL);
+                plx_ui::plx_look::rate::open(&d.rk, &d.title, self.plx_stars(d), d.guid.starts_with("plex://"), anchor);
+                fx.push(Fx::App(AppFx::WatchParty(WatchPartyReq::Social(SocialReq::Rating { sid: d.sid, rk: d.rk.clone(), guid: d.guid.clone() }))));
             }
             hero::HeroCtl::Summary => self.content(fx, ContentReq::Panel(ContentPanel::About)),
             hero::HeroCtl::GoToSeason => {
@@ -5547,7 +5555,7 @@ pub(crate) fn hero_control_subject<'a>(
         HeroCtl::MarkWatched | HeroCtl::MarkUnwatched => Some(d.resume_episode().map_or(d.rk.as_str(), |ep| ep.rk.as_str())),
         HeroCtl::Watchlist | HeroCtl::Unlist | HeroCtl::Trailer => Some(d.rk.as_str()),
         HeroCtl::GoToShow | HeroCtl::Alt | HeroCtl::Version | HeroCtl::AudioSubtitles | HeroCtl::More
-        | HeroCtl::Summary | HeroCtl::GoToSeason | HeroCtl::Audio | HeroCtl::Subtitles | HeroCtl::Shuffle | HeroCtl::Together | HeroCtl::Edition | HeroCtl::Activity => None,
+        | HeroCtl::Summary | HeroCtl::GoToSeason | HeroCtl::Audio | HeroCtl::Subtitles | HeroCtl::Shuffle | HeroCtl::Together | HeroCtl::Edition | HeroCtl::Activity | HeroCtl::Rate => None,
     }
 }
 

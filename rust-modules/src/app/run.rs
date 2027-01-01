@@ -2811,6 +2811,7 @@ pub(crate) unsafe fn playback_tick(app: &mut App, fr: &mut Frame) {
         // would take it is still the player (input is step 2 of the frame, the dip crosses its
         // floor at step 4), so the whole batch goes to Home on the next frame.
         super::plx_ask::inputs(app);
+        super::plx_rate::inputs(app);
         super::watch_party_ui::cover_inputs(app, fr.now);
         super::playback::return_hold_inputs(app, fr.now);
         // post-playback home refresh (armed by every exit_player): refetch the hubs so
@@ -5049,6 +5050,7 @@ pub(crate) unsafe fn draw(app: &mut App, fr: &mut Frame) -> (i32, i32, i32, i32)
                     crate::lab::draw(lab_toast, diagnostics.frame_if_shown());
                     if plx_ui::plx_look::social::cover::on() { plx_screens::watch_party::cover(bridge.party_shown(), bridge.measure()) }
                     else if let Some(screen) = super::bridge::player(pages) { plx_ui::plx_look::player::offer::draw(screen.hud_up(&player.session, fr.now), bridge.measure()) }
+                    plx_ui::plx_look::rate::draw(bridge.measure());
                     plx_ui::plx_look::ask::draw(bridge.measure());
                     plx_ui::plx_notes::draw(fr.now, bridge.measure());
                     #[cfg(feature = "threadcheck")]

@@ -33,6 +33,8 @@ enum Got {
     Editions(ServerId, String, Vec<Edition>),
     /// The shown title's, the activity, the words, and whether Plex took them.
     Commented(ServerId, String, String, String, bool),
+    /// The rated title's, its new stars when they changed, and whether Plex took it all.
+    Rated(ServerId, String, Option<u8>, bool),
     Profile(Option<Profile>),
     History(Option<(Vec<Mine>, Option<String>)>),
     Ratings(Vec<Mine>),
@@ -52,6 +54,8 @@ pub(crate) struct Social {
     uid: String,
     view: SocialView,
     asked: Vec<(ServerId, String)>,
+    /// The title the rating box is about: server, item, catalogue id.
+    rating: Option<(ServerId, String, Option<String>)>,
     me: Me,
     id: String,
     next: Option<String>,
@@ -62,7 +66,7 @@ pub(crate) struct Social {
 
 impl Default for Social {
     fn default() -> Self {
-        Social { line: channel(), epoch: 0, uid: String::new(), view: SocialView::default(), asked: Vec::new(), me: Me::default(), id: String::new(), next: None,
+        Social { line: channel(), epoch: 0, uid: String::new(), view: SocialView::default(), asked: Vec::new(), rating: None, me: Me::default(), id: String::new(), next: None,
             reading: false, pages: 0, rated: Default::default() }
     }
 }
@@ -89,6 +93,37 @@ impl Social {
                 self.view.unposted = None;
                 self.work("plx-comment", move || { let ok = client(&account).add_comment(&id, &text); Some(Got::Commented(sid, rk, id, text, ok)) });
                 self.changed();
+            }
+            SocialReq::Rating { sid, rk, guid } => {
+                let hex = hex_of(&guid).map(str::to_owned);
+                self.rating = Some((sid, rk.clone(), hex.clone()));
+                if let (Some(hex), Some(account)) = (hex, who.account) {
+                    self.work("plx-my-review", move || {
+                        if let Some((id, rating, message, spoiler)) = client(&account).my_review(&hex) {
+                            plx_ui::plx_look::rate::filled(&rk, plx_ui::plx_look::rate::Mine { id, rating, message, spoiler });
+                        }
+                        None
+                    });
+                }
+            }
+            SocialReq::Rate(change) => {
+                let Some((sid, rk, hex)) = self.rating.clone() else { return };
+                let account = who.account;
+                self.work("plx-rate", move || {
+                    use plx_ui::plx_look::rate::ReviewOp;
+                    let stars = change.server.map(|n| n.max(0) as u8);
+                    let mut ok = change.server.is_none_or(|n| plx_plex::plex::client_for(sid).is_some_and(|c| c.rate(&rk, n)));
+                    ok = ok && match (&change.review, &account, &hex) {
+                        (ReviewOp::Keep, ..) => true,
+                        (ReviewOp::Save { id, rating, message, spoiler }, Some(account), Some(hex)) =>
+                            client(account).save_review(hex, id.as_deref(), *rating, message, *spoiler),
+                        // stars alone need no plex.tv
+                        (ReviewOp::Save { message, .. }, ..) => message.is_empty(),
+                        (ReviewOp::Delete(id), Some(account), _) => client(account).delete_review(id),
+                        _ => false,
+                    };
+                    Some(Got::Rated(sid, rk, stars, ok))
+                });
             }
             SocialReq::Me => self.open(who),
             SocialReq::MoreHistory => self.read_on(who),
@@ -172,7 +207,7 @@ impl Social {
     pub(crate) fn land(&mut self, mail: Mail, who: &Asker) {
         for (epoch, got) in mail.0 {
             // a title's answers are of the profile, not of one opening of its page
-            if epoch != self.epoch && !matches!(got, Got::Activity(..) | Got::Editions(..) | Got::Commented(..)) { continue }
+            if epoch != self.epoch && !matches!(got, Got::Activity(..) | Got::Editions(..) | Got::Commented(..) | Got::Rated(..)) { continue }
             self.take(got, who);
         }
     }
@@ -195,6 +230,13 @@ impl Social {
                 if let Some(a) = self.title_mut(sid, &rk).and_then(|t| t.activity.iter_mut().find(|a| a.id == id)) { a.comments.push(comment) }
             }
             Got::Commented(_, _, id, text, false) => self.view.unposted = Some((id, text)),
+            Got::Rated(sid, rk, stars, ok) => {
+                plx_ui::plx_look::rate::done(ok);
+                if let (Some(stars), true) = (stars, ok) {
+                    self.view.rated.retain(|(s, r, _)| (*s, r) != (sid, &rk));
+                    self.view.rated.push((sid, rk, stars));
+                }
+            }
             Got::Profile(None) => { if self.view.me().is_none() { self.view.me = Mirror::Failed } }
             Got::Profile(Some(profile)) => return self.opened(profile, who.clone()),
             Got::History(None) => {

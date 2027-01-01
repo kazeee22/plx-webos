@@ -76,6 +76,12 @@ userV2 { username avatar } metadataItem { type title index parent { index } } \
 const COMMENTS: &str = "query getActivityComments($id: ID!, $first: PaginationInt) { \
 activityCommentsV2(first: $first, id: $id) { nodes { date message user { username avatar } } } }";
 const ADD_COMMENT: &str = "mutation createComment($input: CreateCommentInput!) { createComment(input: $input) { __typename } }";
+const MY_REVIEW: &str = "query MyReview($metadataID: ID!) { metadataReviewV2(metadata: {id: $metadataID}, ignoreFutureMetadata: true) { \
+... on ActivityRating { id a: rating } ... on ActivityWatchRating { id b: rating } \
+... on ActivityReview { id c: rating cm: message cs: hasSpoilers } ... on ActivityWatchReview { id d: rating dm: message ds: hasSpoilers } } }";
+const CREATE_REVIEW: &str = "mutation createReview($input: CreateReviewInput!) { createReview(input: $input) { __typename } }";
+const UPDATE_REVIEW: &str = "mutation updateReview($id: ID!, $input: UpdateReviewInput!) { updateReview(id: $id, input: $input) { __typename } }";
+const REMOVE_ACTIVITY: &str = "mutation removeActivity($input: RemoveActivityInput!) { removeActivity(input: $input) }";
 const FEED_TYPES: [&str; 8] = ["WATCH_HISTORY", "RATING", "WATCHLIST", "REVIEW", "WATCH_REVIEW", "WATCH_RATING", "POST", "METADATA_MESSAGE"];
 const META: &str = "type title index year guid parent { index } grandparent { title guid images { coverPoster coverArt background art } } \
 images { coverPoster coverArt background art }";
@@ -113,6 +119,28 @@ impl AccountClient {
     /// Post a comment under an activity; the friends see it. Whether Plex took it.
     pub fn add_comment(&self, activity: &str, text: &str) -> bool {
         self.community(ADD_COMMENT, json!({ "input": { "activity": activity, "message": text } })).is_some_and(|d| !d["createComment"].is_null())
+    }
+
+    /// This profile's own review or rating of a title: its id, stars (0..10), words and spoiler mark.
+    pub fn my_review(&self, hex: &str) -> Option<(String, u8, String, bool)> {
+        let data = self.community(MY_REVIEW, json!({ "metadataID": hex }))?;
+        let r = &data["metadataReviewV2"];
+        let rating = ["a", "b", "c", "d"].iter().find_map(|k| r[*k].as_f64()).unwrap_or(0.0);
+        let message = [text(r, "cm"), text(r, "dm")].into_iter().find(|m| !m.is_empty()).unwrap_or_default();
+        Some((text(r, "id"), rating.round().clamp(0.0, 10.0) as u8, message, r["cs"] == true || r["ds"] == true)).filter(|r| !r.0.is_empty())
+    }
+
+    /// `id`: the review or rating already there; without it a new one. Friends see it.
+    pub fn save_review(&self, hex: &str, id: Option<&str>, rating: u8, message: &str, spoiler: bool) -> bool {
+        let input = json!({ "metadata": hex, "hasSpoilers": spoiler, "message": message, "rating": (rating > 0).then_some(rating) });
+        match id {
+            Some(id) => self.community(UPDATE_REVIEW, json!({ "id": id, "input": input })).is_some_and(|d| !d["updateReview"].is_null()),
+            None => self.community(CREATE_REVIEW, json!({ "input": input })).is_some_and(|d| !d["createReview"].is_null()),
+        }
+    }
+
+    pub fn delete_review(&self, id: &str) -> bool {
+        self.community(REMOVE_ACTIVITY, json!({ "input": { "id": id } })).is_some_and(|d| !d["removeActivity"].is_null())
     }
 
     pub fn profile(&self) -> Option<Profile> {

@@ -362,6 +362,11 @@ impl Client {
         ))
     }
 
+    /// PlxTizen fork: PUT /:/rate: the user's stars, 1..10; -1 takes them away. Whether the server took it.
+    pub fn rate(&self, rating_key: &str, rating: i32) -> bool {
+        (200..300).contains(&self.put(&format!("/:/rate?key={rating_key}&identifier=com.plexapp.plugins.library&rating={rating}")))
+    }
+
     /// GET /:/unscrobble — mark unwatched (clears viewCount + viewOffset). Reports like
     /// [`Client::scrobble`].
     pub fn unscrobble(&self, rating_key: &str) -> bool {

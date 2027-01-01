@@ -15,6 +15,10 @@ pub enum SocialReq {
     Show { sid: ServerId, rk: String, title: String, art: String, poster: String },
     /// A comment to post under an activity of the shown title.
     Comment { id: String, text: String },
+    /// The rating box is up for this title: read the review already there.
+    Rating { sid: ServerId, rk: String, guid: String },
+    /// What the rating box asks to be done to that title.
+    Rate(plx_ui::plx_look::rate::Change),
     /// The profile's page is up.
     Me,
     /// …and its watch history nears its end.
@@ -84,6 +88,8 @@ pub struct SocialView {
     pub shown_title: String,
     pub shown_art: String,
     pub shown_poster: String,
+    /// Stars set here since the page was read (0: taken away).
+    pub rated: Vec<(ServerId, String, u8)>,
     /// The comment Plex didn't take: its activity and its words, kept for the next try.
     pub unposted: Option<(String, String)>,
     pub me: Mirror,

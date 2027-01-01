@@ -15,7 +15,7 @@ pub(super) fn row(set: HeroSet) -> ([HeroCtl; MAX_CTLS], usize) {
     let mut v = [HeroCtl::Play; MAX_CTLS];
     let mut n = 1;
     let watched = if set.mark == PosterMark::Watched { HeroCtl::MarkUnwatched } else { HeroCtl::MarkWatched };
-    for (ctl, on) in [(HeroCtl::Audio, set.audio), (HeroCtl::Subtitles, set.subtitles), (HeroCtl::Together, set.together), (watched, true), (HeroCtl::More, set.more)] {
+    for (ctl, on) in [(HeroCtl::Audio, set.audio), (HeroCtl::Subtitles, set.subtitles), (HeroCtl::Together, set.together), (watched, true), (HeroCtl::Rate, set.rate), (HeroCtl::More, set.more)] {
         if on {
             v[n] = ctl;
             n += 1;
@@ -156,6 +156,8 @@ pub(super) struct Extra {
     line: String,
     faces: Vec<(String, String)>,
     editions: usize,
+    /// Stars set from this page, over what the item was read with.
+    rated: Option<u8>,
 }
 
 impl DetailScreen {
@@ -180,6 +182,11 @@ impl DetailScreen {
         let line = plx_ui::plx_look::activity::by(&people.iter().map(|p| p.0.as_str()).collect::<Vec<_>>());
         let editions = title.map_or(0, |t| t.editions.len());
         people.truncate(3);
+        let rated = social.rated.iter().find(|(s, r, _)| (*s, r) == (d.sid, &d.rk)).map(|r| r.2);
+        if rated != self.extra.rated {
+            self.extra.rated = rated;
+            fx.invalidate(plx_machine::present::Provenance::Input);
+        }
         if (&line, editions) != (&self.extra.line, self.extra.editions) {
             (self.extra.line, self.extra.faces, self.extra.editions) = (line, people, editions);
             fx.invalidate(plx_machine::present::Provenance::Input);
@@ -208,11 +215,15 @@ impl DetailScreen {
         set.watchlist &= plx_ui::plx_look::watchlist();
         set.edition = self.extra.editions > 1;
         set.activity = !self.extra.line.is_empty();
+        set.rate = true;
         // our button marks the whole show, not the episode it goes on with
         if d.is_show { set.mark = if d.watched { PosterMark::Watched } else { PosterMark::None } }
         set.more = !more(set, false).is_empty();
         set
     }
+
+    /// The user's stars, 0..10.
+    pub(super) fn plx_stars(&self, d: &Detail) -> u8 { self.extra.rated.unwrap_or_else(|| d.user_rating.round().clamp(0.0, 10.0) as u8) }
 
     /// The buttons with their mark, words and whether they are lit.
     fn plx_buttons(&self, d: &Detail, set: HeroSet, meta: plx_data::metadata::MetadataView<'_>) -> Vec<(HeroCtl, Icon, String, bool)> {
@@ -225,6 +236,11 @@ impl DetailScreen {
                 HeroCtl::MarkWatched => (Icon::Check, words::mark_watched().into(), false),
                 HeroCtl::MarkUnwatched => (Icon::Check, words::mark_unwatched().into(), true),
                 HeroCtl::More => (Icon::More, words::more().into(), false),
+                HeroCtl::Rate => {
+                    use plx_ui::plx_look::rate::words as rate;
+                    let stars = self.plx_stars(d);
+                    (Icon::Star, if stars > 0 { rate::yours(stars) } else { rate::rate().into() }, stars > 0)
+                }
                 HeroCtl::Together => (Icon::Group, plx_ui::plx_look::social::words::title().into(), false),
                 _ => (Icon::Play, play_label(d), false),
             };

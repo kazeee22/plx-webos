@@ -1,7 +1,7 @@
 //! PlxTizen fork: words of friends' activity, a film's editions and the profile's page (plx-tizen `src/i18n-es.ts`).
 use super::library::words::pick;
 
-fn put(en: &'static str, es: &'static str, with: &[(&str, &str)]) -> String {
+pub(super) fn put(en: &'static str, es: &'static str, with: &[(&str, &str)]) -> String {
     with.iter().fold(pick(en, es).to_owned(), |text, (name, value)| text.replace(name, value))
 }
 

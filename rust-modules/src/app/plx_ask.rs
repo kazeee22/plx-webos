@@ -34,6 +34,7 @@ pub(super) fn inputs(app: &mut super::App) {
     RAISED.store(false, Ordering::Relaxed);
     crate::textinput::stop(app.platform.shell);
     let Some((tag, words)) = ask::close().filter(|_| take) else { return };
+    if tag == "review" { return plx_ui::plx_look::rate::typed(words) }
     let fx = if tag.is_empty() {
         plx_screens::registry::AppFx::Store(plx_data::stores::StoreId::SubtitleSearch,
             plx_data::stores::StoreCmd::SubtitleSearch(plx_data::subsearch::SubSearchCmd::SetWords(words)))

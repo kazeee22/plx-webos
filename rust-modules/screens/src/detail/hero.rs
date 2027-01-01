@@ -64,6 +64,7 @@ pub const ELEM_SHUFFLE: u32 = 25;
 pub const ELEM_TOGETHER: u32 = 26;
 pub const ELEM_EDITION: u32 = 27;
 pub const ELEM_ACTIVITY: u32 = 28;
+pub const ELEM_RATE: u32 = 29;
 
 /// The hero's one focus group. Local to this screen — nothing outside `screens::detail` ever names
 /// it — so, like `screens::profiles`'s `ROSTER_GROUP`/`FOOTER_GROUP`, any small integer would do;
@@ -132,7 +133,7 @@ pub fn face(ctl: HeroCtl) -> Option<(plx_ui::icons::Icon, &'static CStr)> {
         HeroCtl::Edition => Some((Icon::Collection, plx_ui::plx_look::activity::edition_c())),
         HeroCtl::Alt if plx_ui::plx_look::title::HERO => Some((Icon::Collection, alt_label())),
         HeroCtl::Play | HeroCtl::Alt | HeroCtl::More | HeroCtl::Watchlist | HeroCtl::MarkWatched | HeroCtl::MarkUnwatched
-        | HeroCtl::Summary | HeroCtl::GoToSeason | HeroCtl::Audio | HeroCtl::Subtitles | HeroCtl::Shuffle | HeroCtl::Activity => None,
+        | HeroCtl::Summary | HeroCtl::GoToSeason | HeroCtl::Audio | HeroCtl::Subtitles | HeroCtl::Shuffle | HeroCtl::Activity | HeroCtl::Rate => None,
     }
 }
 
@@ -186,6 +187,8 @@ pub enum HeroCtl {
     Edition,
     /// PlxTizen fork: the line under the buttons: what you and your friends did with the title.
     Activity,
+    /// PlxTizen fork: your stars and review.
+    Rate,
 }
 
 impl HeroCtl {
@@ -212,6 +215,7 @@ impl HeroCtl {
             HeroCtl::Together => ELEM_TOGETHER,
             HeroCtl::Edition => ELEM_EDITION,
             HeroCtl::Activity => ELEM_ACTIVITY,
+            HeroCtl::Rate => ELEM_RATE,
         }
     }
     /// The inverse of [`elem`](Self::elem) — `None` for any `u32` outside the ten identities
@@ -239,12 +243,13 @@ impl HeroCtl {
             ELEM_TOGETHER => Some(HeroCtl::Together),
             ELEM_EDITION => Some(HeroCtl::Edition),
             ELEM_ACTIVITY => Some(HeroCtl::Activity),
+            ELEM_RATE => Some(HeroCtl::Rate),
             _ => None,
         }
     }
     /// Is `self` the watched toggle, wearing either face?
     pub fn is_watch(self) -> bool {
-        matches!(self, HeroCtl::MarkWatched | HeroCtl::MarkUnwatched)
+        matches!(self, HeroCtl::MarkWatched | HeroCtl::MarkUnwatched | HeroCtl::Rate)
     }
     /// Does pressing this control start a playback? Play and Restart play the item, Trailer plays
     /// its extra. A platform that composed no playback driver ([`Stops::no_playback`]) can start
@@ -263,7 +268,7 @@ impl HeroCtl {
     /// own seat, which every frame moves to `DetailScreen::default_elem` until the viewer acts at it
     /// (`DetailScreen::provisional` lists the acts).
     pub const fn writes_account(self) -> bool {
-        matches!(self, HeroCtl::Watchlist | HeroCtl::Unlist | HeroCtl::MarkWatched | HeroCtl::MarkUnwatched)
+        matches!(self, HeroCtl::Watchlist | HeroCtl::Unlist | HeroCtl::MarkWatched | HeroCtl::MarkUnwatched | HeroCtl::Rate)
     }
     /// **The control's accessibility word** (`detail.hero.<word>`): one static word per variant, never
     /// derived from the label, which changes with the item (Play wears "Resume" mid-title: both are
@@ -290,6 +295,7 @@ impl HeroCtl {
             HeroCtl::Together => "together",
             HeroCtl::Edition => "edition",
             HeroCtl::Activity => "activity",
+            HeroCtl::Rate => "rate",
         }
     }
     /// The inverse of [`a11y_name`](Self::a11y_name): the control a word names, whether the row
@@ -356,6 +362,7 @@ pub struct HeroSet {
     pub together: bool,
     pub edition: bool,
     pub activity: bool,
+    pub rate: bool,
 }
 
 /// How many round buttons follow Play/Resume. A page with more actions than this shows
@@ -677,7 +684,7 @@ pub const fn disc_slot(ctl: HeroCtl) -> Option<usize> {
         HeroCtl::GoToShow => Some(4),
         HeroCtl::AudioSubtitles => Some(5),
         HeroCtl::Play | HeroCtl::Alt | HeroCtl::Watchlist | HeroCtl::More => None,
-        HeroCtl::Summary | HeroCtl::GoToSeason | HeroCtl::Audio | HeroCtl::Subtitles | HeroCtl::Unlist | HeroCtl::Shuffle | HeroCtl::Together | HeroCtl::Edition | HeroCtl::Activity => None,
+        HeroCtl::Summary | HeroCtl::GoToSeason | HeroCtl::Audio | HeroCtl::Subtitles | HeroCtl::Unlist | HeroCtl::Shuffle | HeroCtl::Together | HeroCtl::Edition | HeroCtl::Activity | HeroCtl::Rate => None,
     }
 }
 

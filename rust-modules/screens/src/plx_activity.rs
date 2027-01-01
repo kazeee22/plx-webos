@@ -6,6 +6,7 @@ use plx_appkit::plx_social::SocialView;
 use plx_machine::machine::{Canon, Cx, Delivery, Effects, EntryId, FocusKey, Fx, GroupId, Handled, InstanceId, LogicalState, Machine, MachineId, Measure};
 use plx_plex::plex::community::Activity;
 use plx_ui::frame::Budget;
+use plx_ui::icons::Icon;
 use plx_ui::plx_look::activity as words;
 use plx_ui::plx_widgets::{face, glass, lines};
 use plx_ui::screen::{
@@ -122,7 +123,7 @@ impl ActivityPage {
                 Reply { bubble, lines: text }
             }).collect();
             let add = (i == entry_of(sel) && self.can_add(i)).then(|| {
-                let w = measure.width_str(words::add_comment(), BODY, true) + 60.0;
+                let w = measure.width_str(words::add_comment(), BODY, true) + 100.0;
                 let r = Rect::new(CARD_X + 129.0, y + 19.0, w, ADD_H);
                 y += 19.0 + ADD_H;
                 r
@@ -158,7 +159,7 @@ impl ActivityPage {
         let image = |path: &str, w: i32, h: i32| if path.is_empty() { (0, 0.0, 0.0) } else { plx_ui::widgets::resolve_tex_wh_on(self.sid, path, w, h, 0) };
         let (tex, w, h) = image(&self.art, 1920, 1080);
         if tex != 0 && w > 0.0 { p.tex(tex, Rect::FULL.cover(w, h), 0.0, theme::TINT_WHITE) }
-        p.grad4(Rect::FULL, [ink(0.94), ink(0.72), ink(0.72), ink(0.94)]);
+        p.grad4(Rect::FULL, [ink(0.94), ink(0.80), ink(0.80), ink(0.94)]);
 
         let text = |s: &str, x: f32, cy: f32, size: i32, bold: bool, color: [f32; 4], width: f32| {
             let (run, _) = measure.fit_line_measured(s, width, size, bold);
@@ -198,8 +199,11 @@ impl ActivityPage {
             let mut y = r.y + (r.h - NAME_H - BODY_H * entry.lines.len() as f32) * 0.5;
             text(&self.who(&a.who), r.x + TEXT_X, y + NAME_H * 0.5, NAME, true, main, r.w - TEXT_X - PAD_X);
             y += NAME_H;
-            for line in &entry.lines {
-                text(line, r.x + TEXT_X, y + BODY_H * 0.5, BODY, false, main, r.w - TEXT_X - PAD_X);
+            let watched = a.stars <= 0.0 && a.text.is_empty() && !a.spoiler;
+            for (n, line) in entry.lines.iter().enumerate() {
+                let lead = if watched && n == 0 { 32.0 } else { 0.0 };
+                if lead > 0.0 { plx_ui::icons::draw(p, Icon::Check, Rect::new(r.x + TEXT_X, y + 4.0, 24.0, 24.0), main) }
+                text(line, r.x + TEXT_X + lead, y + BODY_H * 0.5, BODY, false, main, r.w - TEXT_X - PAD_X);
                 y += BODY_H;
             }
             if !a.comments.is_empty() {
@@ -224,7 +228,9 @@ impl ActivityPage {
             if let Some(r) = entry.add {
                 let on = focus == Some(card(i) + 1);
                 if on { p.rrect(r, r.h * 0.5, r.h * 0.5, plx_ui::plx_look::FOCUS_FILL) } else { glass(p, r, false) }
-                text(words::add_comment(), r.x + 30.0, r.cy(), BODY, true, if on { plx_ui::plx_look::FOCUS_INK } else { theme::TINT_WHITE }, r.w - 50.0);
+                let ink = if on { plx_ui::plx_look::FOCUS_INK } else { theme::TINT_WHITE };
+                plx_ui::icons::draw(p, Icon::Cc, Rect::new(r.x + 30.0, r.cy() - 14.0, 28.0, 28.0), ink);
+                text(words::add_comment(), r.x + 70.0, r.cy(), BODY, true, ink, r.w - 90.0);
             }
         }
 
