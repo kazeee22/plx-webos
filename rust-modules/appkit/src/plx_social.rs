@@ -12,7 +12,7 @@ pub enum SocialReq {
     /// A title page has its item.
     Title { sid: ServerId, rk: String, guid: String, movie: bool },
     /// The list pages are about this title from now on.
-    Show { sid: ServerId, rk: String, title: String },
+    Show { sid: ServerId, rk: String, title: String, art: String, poster: String },
     /// A comment to post under an activity of the shown title.
     Comment { id: String, text: String },
     /// The profile's page is up.
@@ -82,6 +82,8 @@ pub struct SocialView {
     pub titles: Vec<Arc<TitleSocial>>,
     pub shown: Option<(ServerId, String)>,
     pub shown_title: String,
+    pub shown_art: String,
+    pub shown_poster: String,
     /// The comment Plex didn't take: its activity and its words, kept for the next try.
     pub unposted: Option<(String, String)>,
     pub me: Mirror,

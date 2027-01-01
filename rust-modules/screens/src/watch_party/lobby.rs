@@ -41,6 +41,7 @@ const BTN_H: f32 = 65.2;
 const BTN_PAD: f32 = 38.9;
 const BTN_GAP: f32 = 21.6;
 
+use plx_ui::plx_widgets::lines;
 const SHADE: [f32; 4] = [20.0 / 255.0, 16.0 / 255.0, 30.0 / 255.0, 0.6];
 const BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 const AMBER: [f32; 4] = [0.898, 0.627, 0.051, 1.0];
@@ -71,19 +72,6 @@ fn copy(view: &PartyView) -> String {
         _ if view.lobby => words::lobby_copy().to_owned(),
         _ => words::waiting(view.host_name().unwrap_or(words::the_host())),
     }
-}
-
-/// `text` over at most `most` lines of `width`; what doesn't fit ends in an ellipsis.
-fn lines(text: &str, width: f32, size: i32, most: usize, measure: &dyn Measure) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for word in text.split_whitespace() {
-        let longer = out.last().map(|line| format!("{line} {word}"));
-        match longer {
-            Some(line) if out.len() == most || measure.width_str(&line, size, false) <= width => *out.last_mut().expect("a line") = line,
-            _ => out.push(word.to_owned()),
-        }
-    }
-    out
 }
 
 pub(super) struct Laid {

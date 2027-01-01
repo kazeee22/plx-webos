@@ -33,6 +33,7 @@ pub struct Activity {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Comment {
     pub who: String,
+    pub avatar: String,
     pub text: String,
     /// ISO 8601, UTC; empty for one just posted.
     pub date: String,
@@ -73,7 +74,7 @@ userV2 { username avatar } metadataItem { type title index parent { index } } \
 ... on ActivityRating { ratingValue: rating } ... on ActivityWatchRating { watchRatingValue: rating } \
 ... on ActivityPost { postText: message } ... on ActivityMetadataMessage { messageText: message } } } }";
 const COMMENTS: &str = "query getActivityComments($id: ID!, $first: PaginationInt) { \
-activityCommentsV2(first: $first, id: $id) { nodes { date message user { username } } } }";
+activityCommentsV2(first: $first, id: $id) { nodes { date message user { username avatar } } } }";
 const ADD_COMMENT: &str = "mutation createComment($input: CreateCommentInput!) { createComment(input: $input) { __typename } }";
 const FEED_TYPES: [&str; 8] = ["WATCH_HISTORY", "RATING", "WATCHLIST", "REVIEW", "WATCH_REVIEW", "WATCH_RATING", "POST", "METADATA_MESSAGE"];
 const META: &str = "type title index year guid parent { index } grandparent { title guid images { coverPoster coverArt background art } } \
@@ -173,7 +174,7 @@ fn activity(node: &Value) -> Option<Activity> {
 }
 
 fn comments(nodes: &Value) -> Vec<Comment> {
-    nodes.as_array().into_iter().flatten().map(|n| Comment { who: text(&n["user"], "username"), text: text(n, "message"), date: text(n, "date") })
+    nodes.as_array().into_iter().flatten().map(|n| Comment { who: text(&n["user"], "username"), avatar: text(&n["user"], "avatar"), text: text(n, "message"), date: text(n, "date") })
         .filter(|c| !c.text.is_empty()).collect()
 }
 
@@ -217,7 +218,7 @@ mod tests {
     #[test]
     fn comments_are_who_and_what_with_the_empty_ones_left_out() {
         let got = comments(&json!([{ "date": "d", "message": " Nice ", "user": { "username": "ana" } }, { "message": "  ", "user": {} }]));
-        assert_eq!(got, [Comment { who: "ana".into(), text: "Nice".into(), date: "d".into() }]);
+        assert_eq!(got, [Comment { who: "ana".into(), avatar: String::new(), text: "Nice".into(), date: "d".into() }]);
         assert!(comments(&Value::Null).is_empty());
     }
 

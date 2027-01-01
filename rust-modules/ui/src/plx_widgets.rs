@@ -13,6 +13,19 @@ pub fn face(p: Painter, sid: u16, name: &str, picture: &str, r: Rect, size: i32,
     p.text(letter.as_ptr(), r.cx() - w * 0.5, plx_gfx::text::text_vcenter_y(size, 0, r.cy()), size, crate::theme::TINT_WHITE, 0, 0);
 }
 
+/// `text` over at most `most` lines of `width`; what doesn't fit ends in an ellipsis.
+pub fn lines(text: &str, width: f32, size: i32, most: usize, measure: &dyn Measure) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        let longer = out.last().map(|line| format!("{line} {word}"));
+        match longer {
+            Some(line) if out.len() == most || measure.width_str(&line, size, false) <= width => *out.last_mut().expect("a line") = line,
+            _ => out.push(word.to_owned()),
+        }
+    }
+    out
+}
+
 /// Our glass (`plx_look::GLASS_TOP`) on a round or pill shaped button at rest; `on`: the chosen one of a set.
 pub fn glass(p: Painter, r: Rect, on: bool) {
     use crate::plx_look::{GLASS_FOOT, GLASS_ON_FOOT, GLASS_ON_TOP, GLASS_TOP};

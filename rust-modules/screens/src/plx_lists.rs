@@ -1,5 +1,4 @@
-//! PlxTizen fork: two list pages of a title (plx-tizen `src/main.ts` `showActivity`, and the Edition list): what you and your Plex friends
-//! did with it, and a film's other editions. They read [`plx_appkit::plx_social::SocialView`], for the title it says is shown.
+//! PlxTizen fork: the Edition list of a title (a film's other editions), and the words its Activity (`plx_activity`) shares. It reads [`plx_appkit::plx_social::SocialView`], for the title it says is shown.
 use std::borrow::Cow;
 
 use plx_appkit::plx_social::{Edition, SocialView, TitleSocial};
@@ -18,7 +17,7 @@ use super::family::{form_activate, form_focus, InnerHost, SettingsPage};
 use super::registry::{word, AppFx, ContentArg, ContentReq};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum List { Activity, Editions }
+pub enum List { Editions }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct RowId(u16);
@@ -34,11 +33,8 @@ impl LogicalState for State {
 
 pub struct ListPage {
     entry: EntryId,
-    list: List,
     title: String,
     copy: String,
-    /// The activity each row belongs to: its own line, then its comments'.
-    ids: Vec<String>,
     form: FormTable<RowId, u16, SettingsPage>,
     state: State,
     /// The answers it was built from: the title it is asked about may be said a frame after it opens.
@@ -51,7 +47,7 @@ pub(crate) fn who(name: &str, me: &str) -> String {
 }
 
 /// `Reviewed · S1 · E3 · Pilot · ★★★★☆ · “Great”`
-fn what(a: &Activity) -> String {
+pub(crate) fn what(a: &Activity) -> String {
     let did = match a.did { Did::Watched => words::watched(), Did::Watchlisted => words::watchlisted(), Did::Rated => words::rated(), Did::Reviewed => words::reviewed(), Did::Commented => words::commented() };
     let mut parts = vec![did.to_owned()];
     if let Some((season, number, title)) = &a.episode {
@@ -70,31 +66,18 @@ fn edition_line(e: &Edition) -> String {
 
 pub(crate) fn edition_name(e: &Edition) -> String { if e.name.is_empty() { words::standard().to_owned() } else { e.name.clone() } }
 
-fn rows(list: List, title: &TitleSocial, me: &str) -> (Form<RowId, u16, SettingsPage>, Vec<String>) {
+fn rows(title: &TitleSocial) -> Form<RowId, u16, SettingsPage> {
     let mut section = FormSection::new("");
-    let mut ids = Vec::new();
-    let day = |date: &str| plx_appkit::plx_social::local_day(date).map(|[y, m, d]| plx_ui::plx_look::title::words::date(&format!("{y}-{m:02}-{d:02}"))).unwrap_or_default();
-    match list {
-        List::Activity => for a in &title.activity {
-            let lines = std::iter::once((who(&a.who, me), what(a), day(&a.date)))
-                .chain(a.comments.iter().map(|c| (format!("\u{21b3} {}", who(&c.who, me)), c.text.clone(), day(&c.date))));
-            for (name, line, when) in lines {
-                let i = ids.len() as u16;
-                ids.push(a.id.clone());
-                section = section.item(RowId(i), RowKind::Button, i, Row::new(name).detail(line).value(when));
-            }
-        }
-        List::Editions => for (i, e) in title.editions.iter().enumerate() {
-            section = section.item(RowId(i as u16), RowKind::Button, i as u16, Row::new(edition_name(e)).detail(edition_line(e)).checked(e.rk == title.rk));
-        }
+    for (i, e) in title.editions.iter().enumerate() {
+        section = section.item(RowId(i as u16), RowKind::Button, i as u16, Row::new(edition_name(e)).detail(edition_line(e)).checked(e.rk == title.rk));
     }
-    (Form::new().section(section), ids)
+    Form::new().section(section)
 }
 
 impl ListPage {
-    pub fn new(entry: EntryId, list: List, social: &SocialView, me: &str) -> Self {
-        let mut page = ListPage { entry, list, title: String::new(), copy: String::new(), ids: Vec::new(), form: FormTable::page(super::registry::BAND), state: State { sel: RowId(0).key() }, revision: None };
-        page.load(social, me);
+    pub fn new(entry: EntryId, _list: List, social: &SocialView) -> Self {
+        let mut page = ListPage { entry, title: String::new(), copy: String::new(), form: FormTable::page(super::registry::BAND), state: State { sel: RowId(0).key() }, revision: None };
+        page.load(social);
         page
     }
 
@@ -107,22 +90,14 @@ impl ListPage {
     }
 
     /// Whether it changed.
-    fn load(&mut self, social: &SocialView, me: &str) -> bool {
+    fn load(&mut self, social: &SocialView) -> bool {
         if self.revision == Some(social.revision) { return false }
         self.revision = Some(social.revision);
         self.title = social.shown_title.clone();
         let Some(title) = social.shown() else { return true };
-        let (form, ids) = rows(self.list, title, me);
-        // an answer while the list is up leaves the highlight where it was
-        let first = match self.list {
-            List::Activity => (self.state.sel.0.saturating_sub(1) as u16).min(ids.len().saturating_sub(1) as u16),
-            List::Editions => title.editions.iter().position(|e| e.rk == title.rk).unwrap_or(0) as u16,
-        };
-        self.copy = match self.list {
-            List::Activity => format!("{} {}", words::activity_copy(&self.title), if social.unposted.is_some() { words::not_posted() } else { words::press_to_comment() }),
-            List::Editions => words::editions_copy(title.editions.len()),
-        };
-        self.ids = ids;
+        let form = rows(title);
+        let first = title.editions.iter().position(|e| e.rk == title.rk).unwrap_or(0) as u16;
+        self.copy = words::editions_copy(title.editions.len());
         self.form.set(form, Some(&RowId(first)));
         self.form.table.list_focused = true;
         self.state.sel = RowId(first).key();
@@ -130,8 +105,7 @@ impl ListPage {
     }
 
     fn view(&self) -> TableScreen<'_> {
-        let name = match self.list { List::Activity => words::activity(), List::Editions => words::edition() };
-        TableScreen::new(Header::new(RouteLayout::screen(), Some(&self.title), name, &self.copy), &self.form.table, GroupId(0), self.entry).keyed(&self.form)
+        TableScreen::new(Header::new(RouteLayout::screen(), Some(&self.title), words::edition(), &self.copy), &self.form.table, GroupId(0), self.entry).keyed(&self.form)
     }
 }
 
@@ -144,8 +118,7 @@ impl Machine<InnerHost> for ListPage {
                 Handled::Yes
             }
             ScreenEvent::Tick(t) => {
-                let inputs = &cx.views.inputs;
-                if self.load(&inputs.watch_party.social, inputs.profile.user.as_ref().map_or("", |u| u.title.as_str())) {
+                if self.load(&cx.views.inputs.watch_party.social) {
                     fx.invalidate(plx_machine::present::Provenance::Input);
                     fx.push(self.seat());
                 }
@@ -159,16 +132,7 @@ impl Machine<InnerHost> for ListPage {
             }
             ScreenEvent::Activate(key) => {
                 let Some(i) = form_activate(&self.form, *key, fx) else { return Handled::Yes };
-                let social = &cx.views.inputs.watch_party.social;
-                let shown = social.shown();
-                if self.list == List::Activity {
-                    if let Some(id) = self.ids.get(usize::from(i)).filter(|id| !id.is_empty()) {
-                        let draft = social.unposted.as_ref().filter(|(at, _)| at == id).map_or("", |(_, text)| text.as_str());
-                        plx_ui::plx_look::ask::open_tagged(id, words::add_comment(), words::friends_see(), words::add_comment(), draft);
-                    }
-                    return Handled::Yes;
-                }
-                if let (List::Editions, Some(title)) = (self.list, shown) {
+                if let Some(title) = cx.views.inputs.watch_party.social.shown() {
                     if let Some(other) = title.editions.get(usize::from(i)).filter(|e| e.rk != title.rk) {
                         fx.push(Fx::App(AppFx::Content(ContentReq::Push(ContentArg::Detail { sid: title.sid, rk: other.rk.clone() }))));
                     }

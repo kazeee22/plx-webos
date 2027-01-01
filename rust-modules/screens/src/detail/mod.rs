@@ -5265,7 +5265,7 @@ impl DetailScreen {
                 use plx_appkit::{plx_social::SocialReq, watch_party::WatchPartyReq};
                 let Some(d) = self.detail(meta) else { return };
                 let page = if ctl == hero::HeroCtl::Edition { crate::registry::SettingsPage::PlxEditions } else { crate::registry::SettingsPage::PlxActivity };
-                fx.push(Fx::App(AppFx::WatchParty(WatchPartyReq::Social(SocialReq::Show { sid: d.sid, rk: d.rk.clone(), title: d.title.clone() }))));
+                fx.push(Fx::App(AppFx::WatchParty(WatchPartyReq::Social(SocialReq::Show { sid: d.sid, rk: d.rk.clone(), title: d.title.clone(), art: d.art.clone(), poster: d.thumb.clone() }))));
                 fx.push(Fx::App(AppFx::Loop(crate::registry::LoopReq::OpenSettings(page))));
             }
             hero::HeroCtl::Summary => self.content(fx, ContentReq::Panel(ContentPanel::About)),

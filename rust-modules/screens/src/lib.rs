@@ -47,6 +47,7 @@ pub mod settings;
 pub mod preferences;
 pub mod hud_settings; // the Player HUD page: installed packages, the drop folder, the chosen HUD
 pub mod plx_me; // PlxTizen fork: your profile
+pub mod plx_activity; // PlxTizen fork: a title's activity
 pub mod plx_lists; // PlxTizen fork: friends' activity and editions of a title, as list pages
 pub mod watch_party;
 pub mod watchlist;

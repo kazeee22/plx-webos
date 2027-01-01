@@ -19,6 +19,9 @@ pub fn by(names: &[&str]) -> String {
         [a, b, rest @ ..] => put("Activity by {a}, {b} and {n} more", "Actividad de {a}, {b} y {n} más", &[("{n}", &rest.len().to_string()), ("{a}", a), ("{b}", b)]),
     }
 }
+pub fn comment_count(n: usize) -> String {
+    if n == 1 { pick("1 comment", "1 comentario").to_owned() } else { put("{n} comments", "{n} comentarios", &[("{n}", &n.to_string())]) }
+}
 pub fn activity_copy(title: &str) -> String {
     put("What you and your Plex friends did with {title}.", "Lo que tú y tus amigos de Plex hicieron con {title}.", &[("{title}", title)])
 }

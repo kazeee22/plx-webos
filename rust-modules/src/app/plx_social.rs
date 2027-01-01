@@ -79,7 +79,11 @@ impl Social {
         }
         match req {
             SocialReq::Title { sid, rk, guid, movie } => self.title(sid, rk, guid, movie, who),
-            SocialReq::Show { sid, rk, title } => { (self.view.shown, self.view.shown_title) = (Some((sid, rk)), title); self.changed() }
+            SocialReq::Show { sid, rk, title, art, poster } => {
+                (self.view.shown, self.view.shown_title) = (Some((sid, rk)), title);
+                (self.view.shown_art, self.view.shown_poster) = (art, poster);
+                self.changed()
+            }
             SocialReq::Comment { id, text } => {
                 let (Some((sid, rk)), Some(account)) = (self.view.shown.clone(), who.account) else { return };
                 self.view.unposted = None;
@@ -187,7 +191,7 @@ impl Social {
             Got::Activity(sid, rk, activity) => { if let Some(t) = self.title_mut(sid, &rk) { t.activity = activity } }
             Got::Editions(sid, rk, editions) => { if let Some(t) = self.title_mut(sid, &rk) { t.editions = editions } }
             Got::Commented(sid, rk, id, text, true) => {
-                let comment = Comment { who: who.name.clone(), text, date: String::new() };
+                let comment = Comment { who: who.name.clone(), avatar: who.thumb.clone(), text, date: String::new() };
                 if let Some(a) = self.title_mut(sid, &rk).and_then(|t| t.activity.iter_mut().find(|a| a.id == id)) { a.comments.push(comment) }
             }
             Got::Commented(_, _, id, text, false) => self.view.unposted = Some((id, text)),
@@ -300,7 +304,7 @@ mod tests {
         social.take(Got::Editions(sid, "1".into(), Vec::new()), &nobody());
         social.take(Got::Editions(sid, "2".into(), Vec::new()), &nobody());
         assert_eq!((social.view().title(sid, "1").is_some(), social.view().title(sid, "2").is_some()), (true, false));
-        social.ask(SocialReq::Show { sid, rk: "1".into(), title: "Heat".into() }, Asker { uid: "other".into(), ..Asker::default() });
+        social.ask(SocialReq::Show { sid, rk: "1".into(), title: "Heat".into(), art: String::new(), poster: String::new() }, Asker { uid: "other".into(), ..Asker::default() });
         assert!(social.view().shown().is_none());
     }
 

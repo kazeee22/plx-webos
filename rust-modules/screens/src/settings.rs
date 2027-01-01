@@ -516,7 +516,8 @@ fn mount_page(
             use super::plx_lists::{List, ListPage};
             let inputs = &cx.views.inputs;
             let me = inputs.profile.user.as_ref().map_or("", |u| u.title.as_str());
-            Box::new(ListPage::new(entry, if arg == SettingsPage::PlxActivity { List::Activity } else { List::Editions }, &inputs.watch_party.social, me))
+            if arg == SettingsPage::PlxActivity { return Box::new(super::plx_activity::ActivityPage::new(entry, &inputs.watch_party.social, me)) }
+            Box::new(ListPage::new(entry, List::Editions, &inputs.watch_party.social))
         }
         page @ (SettingsPage::HudGallery | SettingsPage::HudDetail(..) | SettingsPage::HudAbout(..) | SettingsPage::HudPreview(..)) =>
             Box::new(super::hud_settings::HudPage::at(entry, page)),
