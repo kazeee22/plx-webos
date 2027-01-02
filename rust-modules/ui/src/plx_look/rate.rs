@@ -5,6 +5,7 @@ use std::sync::Mutex;
 
 use plx_machine::machine::{Key, Measure};
 
+use crate::icons::Icon;
 use crate::{theme, Painter, Rect};
 
 /// The review already on plex.tv.
@@ -203,14 +204,16 @@ pub fn draw(measure: &dyn Measure) {
             let grow = if r.at == At::Stars { 1.16 } else { 1.0 };
             let size = STAR * grow;
             let cx = x + STEP * f32::from(i) + STAR * 0.5;
-            let full = r.stars >= 2 * (i + 1);
-            let half = !full && r.stars == 2 * i + 1;
-            let glyph = if full { "\u{2605}" } else { "\u{2606}" };
-            let g = size as i32;
-            let w = measure.width_str(glyph, g, false);
-            let color = if full || half { crate::plx_look::title::AMBER } else { white(0.7) };
-            text(glyph, cx - w * 0.5, y + STAR * 0.5, g, false, color, w + 2.0);
-            if half { text("\u{bd}", cx - 9.0, y + STAR * 0.5, 22, true, theme::TINT_WHITE, 30.0) }
+            let at = Rect::new(cx - size * 0.5, y + (STAR - size) * 0.5, size, size);
+            let amber = crate::plx_look::title::AMBER;
+            if r.stars >= 2 * (i + 1) {
+                crate::icons::draw(p, Icon::Star, at, amber);
+            } else if r.stars == 2 * i + 1 {
+                crate::icons::draw(p, Icon::StarOutline, at, amber);
+                crate::icons::draw(p, Icon::StarHalf, at, amber);
+            } else {
+                crate::icons::draw(p, Icon::StarOutline, at, white(0.7));
+            }
         }
     };
     let score = words::of_five(r.stars);
@@ -240,7 +243,7 @@ pub fn draw(measure: &dyn Measure) {
         if r.at == At::Spoiler { p.rrect(row, 28.0, 28.0, white(0.16)) }
         let tick = Rect::new(x + 16.0, row.cy() - 15.0, 30.0, 30.0);
         p.rrect(tick, 8.0, 8.0, white(if r.spoiler { 1.0 } else { 0.25 }));
-        if r.spoiler { crate::icons::draw(p, crate::icons::Icon::Check, tick, crate::plx_look::FOCUS_INK) }
+        if r.spoiler { crate::icons::draw(p, Icon::Check, tick, crate::plx_look::FOCUS_INK) }
         text(words::spoilers(), tick.x + 48.0, row.cy(), 25, false, theme::TINT_WHITE, 350.0);
         text(words::friends_see(), x, b.y + 570.0, 22, false, white(0.7), w);
         if let Some(row) = rows.last() { buttons(row, x, b.y + 610.0) }
