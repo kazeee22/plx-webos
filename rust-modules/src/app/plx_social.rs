@@ -41,6 +41,9 @@ enum Got {
     Reviews(Vec<Mine>),
     Watchlist(Vec<Mine>),
     Friends(usize),
+    Logs(bool),
+    /// The shown title's, the activity and its reactions as they now are.
+    Reacted(ServerId, String, String, Option<(String, u64, Vec<String>)>),
 }
 
 /// Answers on their way in.
@@ -83,10 +86,14 @@ impl Social {
         }
         match req {
             SocialReq::Title { sid, rk, guid, movie } => self.title(sid, rk, guid, movie, who),
-            SocialReq::Show { sid, rk, title, art, poster } => {
+            SocialReq::Show { sid, rk, title, art, poster, at } => {
                 (self.view.shown, self.view.shown_title) = (Some((sid, rk)), title);
-                (self.view.shown_art, self.view.shown_poster) = (art, poster);
+                (self.view.shown_art, self.view.shown_poster, self.view.shown_at) = (art, poster, at);
                 self.changed()
+            }
+            SocialReq::React { id, kind } => {
+                let (Some((sid, rk)), Some(account)) = (self.view.shown.clone(), who.account) else { return };
+                self.work("plx-react", move || { let now = client(&account).react(&id, kind); Some(Got::Reacted(sid, rk, id, now)) });
             }
             SocialReq::Comment { id, text } => {
                 let (Some((sid, rk)), Some(account)) = (self.view.shown.clone(), who.account) else { return };
@@ -123,6 +130,18 @@ impl Social {
                         _ => false,
                     };
                     Some(Got::Rated(sid, rk, stars, ok))
+                });
+            }
+            SocialReq::SendLogs => {
+                let Some((client_id, _)) = who.account else { return };
+                let Some(server) = plx_plex::plex::client_for(who.sid) else { return };
+                let (base, machine) = (server.origin().base().to_string(), server.machine_id().to_owned());
+                let token = plx_plex::plex::session::peek().account_token.clone();
+                self.work("plx-send-logs", move || {
+                    // already cleared of tokens when written
+                    let all = std::fs::read(plx_base::eventlog::events_log()).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+                    let lines: Vec<&str> = all.lines().rev().take(400).collect::<Vec<_>>().into_iter().rev().collect();
+                    Some(Got::Logs(!lines.is_empty() && AccountClient::new(&client_id, Some(&token)).send_log(&base, &machine, &lines)))
                 });
             }
             SocialReq::Me => self.open(who),
@@ -207,7 +226,7 @@ impl Social {
     pub(crate) fn land(&mut self, mail: Mail, who: &Asker) {
         for (epoch, got) in mail.0 {
             // a title's answers are of the profile, not of one opening of its page
-            if epoch != self.epoch && !matches!(got, Got::Activity(..) | Got::Editions(..) | Got::Commented(..) | Got::Rated(..)) { continue }
+            if epoch != self.epoch && !matches!(got, Got::Activity(..) | Got::Editions(..) | Got::Commented(..) | Got::Rated(..) | Got::Logs(..) | Got::Reacted(..)) { continue }
             self.take(got, who);
         }
     }
@@ -230,6 +249,14 @@ impl Social {
                 if let Some(a) = self.title_mut(sid, &rk).and_then(|t| t.activity.iter_mut().find(|a| a.id == id)) { a.comments.push(comment) }
             }
             Got::Commented(_, _, id, text, false) => self.view.unposted = Some((id, text)),
+            Got::Reacted(sid, rk, id, Some((mine, count, types))) => {
+                if let Some(a) = self.title_mut(sid, &rk).and_then(|t| t.activity.iter_mut().find(|a| a.id == id)) { (a.reaction, a.reactions, a.reaction_types) = (mine, count, types) }
+            }
+            Got::Reacted(.., None) => plx_ui::plx_notes::show(plx_ui::plx_look::activity::not_reacted(), None, None),
+            Got::Logs(ok) => {
+                use plx_ui::plx_look::setup::words;
+                plx_ui::plx_notes::show(if ok { words::logs_sent() } else { words::logs_failed() }, None, None);
+            }
             Got::Rated(sid, rk, stars, ok) => {
                 // the timeline was read when the page opened: read it again, for what was just rated or written
                 if let (true, true, Some((_, _, Some(hex))), Some(account)) = (ok, who.activity, self.rating.clone().filter(|r| (r.0, &r.1) == (sid, &rk)), who.account.clone()) {
@@ -351,7 +378,7 @@ mod tests {
         social.take(Got::Editions(sid, "1".into(), Vec::new()), &nobody());
         social.take(Got::Editions(sid, "2".into(), Vec::new()), &nobody());
         assert_eq!((social.view().title(sid, "1").is_some(), social.view().title(sid, "2").is_some()), (true, false));
-        social.ask(SocialReq::Show { sid, rk: "1".into(), title: "Heat".into(), art: String::new(), poster: String::new() }, Asker { uid: "other".into(), ..Asker::default() });
+        social.ask(SocialReq::Show { sid, rk: "1".into(), title: "Heat".into(), art: String::new(), poster: String::new(), at: String::new() }, Asker { uid: "other".into(), ..Asker::default() });
         assert!(social.view().shown().is_none());
     }
 

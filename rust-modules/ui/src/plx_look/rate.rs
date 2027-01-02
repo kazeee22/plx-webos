@@ -205,15 +205,7 @@ pub fn draw(measure: &dyn Measure) {
             let size = STAR * grow;
             let cx = x + STEP * f32::from(i) + STAR * 0.5;
             let at = Rect::new(cx - size * 0.5, y + (STAR - size) * 0.5, size, size);
-            let amber = crate::plx_look::title::AMBER;
-            if r.stars >= 2 * (i + 1) {
-                crate::icons::draw(p, Icon::Star, at, amber);
-            } else if r.stars == 2 * i + 1 {
-                crate::icons::draw(p, Icon::StarOutline, at, amber);
-                crate::icons::draw(p, Icon::StarHalf, at, amber);
-            } else {
-                crate::icons::draw(p, Icon::StarOutline, at, white(0.7));
-            }
+            star(p, at, r.stars.saturating_sub(2 * i), white(0.7));
         }
     };
     let score = words::of_five(r.stars);
@@ -291,6 +283,30 @@ pub mod words {
     pub(super) fn cancel() -> &'static str { pick("Cancel", "Cancelar") }
     pub(super) fn failed() -> &'static str { pick("Couldn’t save. Try again.", "No se pudo guardar. Inténtalo de nuevo.") }
 }
+
+/// One star holding `halves` of itself (0, 1 or 2 and more): a half is the outline with its left half painted.
+fn star(p: Painter, at: Rect, halves: u8, empty: [f32; 4]) {
+    let amber = crate::plx_look::title::AMBER;
+    match halves {
+        0 => crate::icons::draw(p, Icon::StarOutline, at, empty),
+        1 => {
+            crate::icons::draw(p, Icon::StarOutline, at, amber);
+            crate::icons::draw(p, Icon::StarHalf, at, amber);
+        }
+        _ => crate::icons::draw(p, Icon::Star, at, amber),
+    }
+}
+
+/// Five stars showing `of_five`, from `x`, centred on `cy`. Answers their width.
+pub fn five(p: Painter, x: f32, cy: f32, size: f32, of_five: f32, empty: [f32; 4]) -> f32 {
+    let halves = (of_five * 2.0).round().clamp(0.0, 10.0) as u8;
+    for i in 0..5u8 {
+        star(p, Rect::new(x + (size + 2.0) * f32::from(i), cy - size * 0.5, size, size), halves.saturating_sub(2 * i), empty);
+    }
+    five_width(size)
+}
+
+pub fn five_width(size: f32) -> f32 { 5.0 * size + 8.0 }
 
 #[cfg(test)]
 mod tests {

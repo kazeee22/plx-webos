@@ -11,8 +11,10 @@ use plx_plex::plex::ServerId;
 pub enum SocialReq {
     /// A title page has its item.
     Title { sid: ServerId, rk: String, guid: String, movie: bool },
-    /// The list pages are about this title from now on.
-    Show { sid: ServerId, rk: String, title: String, art: String, poster: String },
+    /// The list pages are about this title from now on; its Activity opens at the entry `at` (empty: at the top).
+    Show { sid: ServerId, rk: String, title: String, art: String, poster: String, at: String },
+    /// A reaction to leave on an activity of the shown title; `None` takes mine back.
+    React { id: String, kind: Option<&'static str> },
     /// A comment to post under an activity of the shown title.
     Comment { id: String, text: String },
     /// The rating box is up for this title: read the review already there.
@@ -23,6 +25,8 @@ pub enum SocialReq {
     Me,
     /// …and its watch history nears its end.
     MoreHistory,
+    /// Settings → Send logs.
+    SendLogs,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,6 +92,8 @@ pub struct SocialView {
     pub shown_title: String,
     pub shown_art: String,
     pub shown_poster: String,
+    /// The activity (its id) its page opens on; empty for the first.
+    pub shown_at: String,
     /// Stars set here since the page was read (0: taken away).
     pub rated: Vec<(ServerId, String, u8)>,
     /// The comment Plex didn't take: its activity and its words, kept for the next try.

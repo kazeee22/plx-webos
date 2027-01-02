@@ -2,7 +2,8 @@
 //! timeline over the title's art, each comment under its activity. The highlighted one offers Add a comment.
 use std::borrow::Cow;
 
-use plx_appkit::plx_social::SocialView;
+use plx_appkit::plx_social::{SocialReq, SocialView};
+use plx_appkit::watch_party::WatchPartyReq;
 use plx_machine::machine::{Canon, Cx, Delivery, Effects, EntryId, FocusKey, Fx, GroupId, Handled, InstanceId, LogicalState, Machine, MachineId, Measure};
 use plx_plex::plex::community::Activity;
 use plx_ui::frame::Budget;
@@ -16,6 +17,7 @@ use plx_ui::screen::{
 use plx_ui::{theme, Painter, Rect};
 
 use super::family::InnerHost;
+use super::registry::AppFx;
 use super::registry::word;
 
 // style.css `.act*` at 1080 lines (1vh = 10.8, 1vw = 19.2)
@@ -43,17 +45,46 @@ const ENTRY_GAP: f32 = 54.0;
 const MARGIN: f32 = 130.0;
 /// The count's room at a card's right.
 const COUNT_W: f32 = 180.0;
+/// The comments a card shows until it is opened.
+const SHOWN: usize = 2;
+const STAR: f32 = 27.0;
+/// What can be left on an activity, as in Plex Web.
+const REACTIONS: [(&str, &str); 6] = [("LIKE", "👍"), ("LOVE", "❤️"), ("LAUGH", "😂"), ("APPLAUD", "👏"), ("QUESTION", "❓"), ("DISLIKE", "👎")];
+/// An entry's elements: its card, Add a comment, the reactions.
+const PER: u32 = 2 + REACTIONS.len() as u32;
 
-struct State { sel: u32, scroll: i32 }
+/// The reactions as an entry offers them: folded, only the first shows, mine or the thumb.
+fn kinds(mine: &str) -> Vec<(&'static str, &'static str)> {
+    let mut all = REACTIONS.to_vec();
+    all.sort_by_key(|(kind, _)| mine != *kind);
+    all
+}
+
+struct State { sel: u32, scroll: i32, opened: u32 }
 impl LogicalState for State {
-    fn write(&self, w: &mut Canon) { w.u32(self.sel).u32(self.scroll.unsigned_abs()); }
+    fn write(&self, w: &mut Canon) { w.u32(self.sel).u32(self.scroll.unsigned_abs()).u32(self.opened); }
     fn probe(&self, out: &mut String) { out.push_str(&format!("plx-activity sel={}", self.sel)); }
 }
 
-/// Two elements to an entry: its card, then its Add a comment.
-fn card(i: usize) -> u32 { 1 + 2 * i as u32 }
-fn entry_of(e: u32) -> usize { (e.saturating_sub(1) / 2) as usize }
-fn is_add(e: u32) -> bool { e % 2 == 0 }
+fn card(i: usize) -> u32 { 1 + PER * i as u32 }
+fn entry_of(e: u32) -> usize { (e.saturating_sub(1) / PER) as usize }
+/// 0 the card, 1 Add a comment, then the reactions.
+fn slot(e: u32) -> u32 { e.saturating_sub(1) % PER }
+/// In the row under the card.
+fn is_add(e: u32) -> bool { slot(e) > 0 }
+
+/// Which entry has this id; the first when none does.
+fn opened_on(items: &[Activity], id: &str) -> usize { items.iter().position(|a| !id.is_empty() && a.id == id).unwrap_or(0) }
+
+/// The reactions left on an activity, as emoji.
+pub(crate) fn faces(a: &Activity) -> Vec<&'static str> {
+    REACTIONS.iter().filter(|(kind, _)| a.reaction_types.iter().any(|t| t == kind)).map(|(_, face)| *face).collect()
+}
+
+/// The rect of a row's element, from its Add a comment's.
+fn in_row(add: Rect, slot: u32) -> Rect {
+    if slot < 2 { add } else { Rect::new(add.x + add.w + 12.0 + (slot - 2) as f32 * (ADD_H + 10.0), add.y, ADD_H, ADD_H) }
+}
 
 pub struct ActivityPage {
     entry: EntryId,
@@ -63,19 +94,25 @@ pub struct ActivityPage {
     art: String,
     poster: String,
     items: Vec<Activity>,
+    /// The activities (by id) showing all their comments.
+    open: Vec<String>,
     unposted: Option<(String, String)>,
+    /// The entry it was opened on, once taken.
+    at: Option<String>,
     state: State,
+    /// How far the highlighted entry's reactions are unfolded, 0 to 1.
+    unfold: plx_ui::Spring,
     revision: Option<u32>,
 }
 
 struct Reply { bubble: Rect, lines: Vec<String> }
-struct Entry { top: f32, card: Rect, lines: Vec<String>, replies: Vec<Reply>, add: Option<Rect> }
+struct Entry { top: f32, card: Rect, head: String, lines: Vec<String>, replies: Vec<Reply>, more: Option<(f32, String)>, add: Option<Rect> }
 
 impl ActivityPage {
     pub fn new(entry: EntryId, social: &SocialView, me: &str) -> Self {
         let mut page = ActivityPage {
-            entry, me: me.to_owned(), title: String::new(), sid: 0, art: String::new(), poster: String::new(), items: Vec::new(), unposted: None,
-            state: State { sel: card(0), scroll: 0 }, revision: None,
+            entry, me: me.to_owned(), title: String::new(), sid: 0, art: String::new(), poster: String::new(), items: Vec::new(), open: Vec::new(), unposted: None, at: None,
+            state: State { sel: card(0), scroll: 0, opened: 0 }, unfold: plx_ui::Spring::default(), revision: None,
         };
         page.load(social);
         page
@@ -90,7 +127,16 @@ impl ActivityPage {
         self.unposted = social.unposted.clone();
         if let Some(title) = social.shown() {
             self.sid = title.sid.raw();
+            // mine moves to the front: the highlight stays on the reaction it was on
+            let on = |items: &[Activity], e: u32| slot(e).checked_sub(2).and_then(|n| items.get(entry_of(e)).map(|a| kinds(&a.reaction)[n as usize].0));
+            let was = on(&self.items, self.state.sel);
             self.items = title.activity.clone();
+            let i = entry_of(self.state.sel);
+            if let Some(n) = was.and_then(|kind| kinds(&self.items.get(i)?.reaction).iter().position(|k| k.0 == kind)) { self.state.sel = card(i) + 2 + n as u32 }
+            if self.at.as_ref() != Some(&social.shown_at) {
+                self.at = Some(social.shown_at.clone());
+                self.state.sel = card(opened_on(&self.items, &social.shown_at));
+            }
         }
         self.state.sel = self.clamp(self.state.sel);
         true
@@ -100,7 +146,7 @@ impl ActivityPage {
 
     fn clamp(&self, e: u32) -> u32 {
         let i = entry_of(e).min(self.items.len().saturating_sub(1));
-        card(i) + u32::from(is_add(e) && self.can_add(i))
+        card(i) + if self.can_add(i) { slot(e) } else { 0 }
     }
 
     /// Every entry's place before scrolling; only the highlighted one has its button.
@@ -108,12 +154,18 @@ impl ActivityPage {
         let mut y = TOP;
         self.items.iter().enumerate().map(|(i, a)| {
             let top = y;
-            let count = if a.comments.is_empty() { 0.0 } else { COUNT_W };
-            let text = lines(&super::plx_lists::what(a), CARD_W - TEXT_X - PAD_X - count, BODY, 3, measure);
-            let card = Rect::new(CARD_X, y, CARD_W, 2.0 * PAD_Y + FACE.max(NAME_H + BODY_H * text.len() as f32));
+            let count = if a.comments.is_empty() && a.reactions == 0 { 0.0 } else { COUNT_W };
+            let (head, said) = super::plx_lists::what(a);
+            let room = CARD_W - TEXT_X - PAD_X - count;
+            // a rating's first line is what was done and its stars; anything else is one run of text
+            let (head, said) = if a.stars > 0.0 { (head, said) } else { (String::new(), [head, said].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" \u{b7} ")) };
+            let text = if said.is_empty() { Vec::new() } else { lines(&said, room, BODY, if head.is_empty() { 3 } else { 2 }, measure) };
+            let rows = text.len() + usize::from(!head.is_empty());
+            let card = Rect::new(CARD_X, y, CARD_W, 2.0 * PAD_Y + FACE.max(NAME_H + BODY_H * rows as f32));
             y += card.h;
             let most = CARD_W - REPLY_X - REPLY_FACE - 18.0 - 2.0 * REPLY_PAD.0;
-            let replies = a.comments.iter().map(|c| {
+            let open = self.open.contains(&a.id);
+            let replies = a.comments.iter().take(if open { usize::MAX } else { SHOWN }).map(|c| {
                 let text = lines(&c.text, most, BODY, 4, measure);
                 let head = self.head(&c.who, &c.date);
                 let widest = text.iter().map(|l| measure.width_str(l, BODY, false)).fold(measure.width_str(&head, SMALL, false), f32::max).min(most);
@@ -122,6 +174,11 @@ impl ActivityPage {
                 y += bubble.h;
                 Reply { bubble, lines: text }
             }).collect();
+            let more = (a.comments.len() > SHOWN).then(|| {
+                let line = (y + 12.0, if open { words::fewer_comments().to_owned() } else { words::more_comments(a.comments.len() - SHOWN) });
+                y += 12.0 + BODY_H;
+                line
+            });
             let add = (i == entry_of(sel) && self.can_add(i)).then(|| {
                 let w = measure.width_str(words::add_comment(), BODY, true) + 100.0;
                 let r = Rect::new(CARD_X + 129.0, y + 19.0, w, ADD_H);
@@ -129,7 +186,7 @@ impl ActivityPage {
                 r
             });
             y += ENTRY_GAP;
-            Entry { top, card, lines: text, replies, add }
+            Entry { top, card, head, lines: text, replies, more, add }
         }).collect()
     }
 
@@ -137,7 +194,7 @@ impl ActivityPage {
     fn reveal(&mut self, measure: &dyn Measure) {
         let laid = self.lay(self.state.sel, measure);
         let Some(entry) = laid.get(entry_of(self.state.sel)) else { return };
-        let r = if is_add(self.state.sel) { entry.add.unwrap_or(entry.card) } else { entry.card };
+        let r = match entry.add { Some(add) if is_add(self.state.sel) => in_row(add, slot(self.state.sel)), _ => entry.card };
         let mut scroll = self.state.scroll as f32;
         if r.y - MARGIN < scroll { scroll = (r.y - MARGIN).max(0.0) }
         else if r.y + r.h + MARGIN > 1080.0 + scroll { scroll = r.y + r.h + MARGIN - 1080.0 }
@@ -196,20 +253,35 @@ impl ActivityPage {
             p.rrect(r, 26.0, 26.0, if on { plx_ui::plx_look::FOCUS_FILL } else { white(0.09) });
             let main = if on { plx_ui::plx_look::FOCUS_INK } else { theme::TINT_WHITE };
             face(p, self.sid, &a.who, &a.avatar, Rect::new(r.x + PAD_X, r.cy() - FACE * 0.5, FACE, FACE), 26, measure);
-            let mut y = r.y + (r.h - NAME_H - BODY_H * entry.lines.len() as f32) * 0.5;
+            let rows = entry.lines.len() + usize::from(!entry.head.is_empty());
+            let mut y = r.y + (r.h - NAME_H - BODY_H * rows as f32) * 0.5;
             text(&self.who(&a.who), r.x + TEXT_X, y + NAME_H * 0.5, NAME, true, main, r.w - TEXT_X - PAD_X);
             y += NAME_H;
             let watched = a.stars <= 0.0 && a.text.is_empty() && !a.spoiler;
+            if !entry.head.is_empty() {
+                let room = r.w - TEXT_X - PAD_X - COUNT_W - plx_ui::plx_look::rate::five_width(STAR);
+                text(&entry.head, r.x + TEXT_X, y + BODY_H * 0.5, BODY, false, main, room);
+                let w = measure.width_str(&entry.head, BODY, false).min(room);
+                plx_ui::plx_look::rate::five(p, r.x + TEXT_X + w + 14.0, y + BODY_H * 0.5, STAR, a.stars, theme::with_a(main, 0.7));
+                y += BODY_H;
+            }
             for (n, line) in entry.lines.iter().enumerate() {
                 let lead = if watched && n == 0 { 32.0 } else { 0.0 };
                 if lead > 0.0 { plx_ui::icons::draw(p, Icon::Check, Rect::new(r.x + TEXT_X, y + 4.0, 24.0, 24.0), main) }
                 text(line, r.x + TEXT_X + lead, y + BODY_H * 0.5, BODY, false, main, r.w - TEXT_X - PAD_X);
                 y += BODY_H;
             }
-            if !a.comments.is_empty() {
-                let count = words::comment_count(a.comments.len());
-                let w = measure.width_str(&count, 22, false);
-                text(&count, r.x + r.w - PAD_X - w, r.cy(), 22, false, theme::with_a(main, 0.8), w + 1.0);
+            // how many comments, and before them who reacted how
+            let mut right = r.x + r.w - PAD_X;
+            let mut tell = |s: &str| {
+                let w = measure.width_str(s, 22, false);
+                right -= w;
+                text(s, right, r.cy(), 22, false, theme::with_a(main, 0.8), w + 1.0);
+                right -= 24.0;
+            };
+            if !a.comments.is_empty() { tell(&words::comment_count(a.comments.len())) }
+            if a.reactions > 0 {
+                tell(&format!("{} {}", faces(a).concat(), a.reactions));
             }
 
             for (reply, c) in entry.replies.iter().zip(&a.comments) {
@@ -225,7 +297,30 @@ impl ActivityPage {
                 }
             }
 
+            if let Some((top, line)) = &entry.more {
+                text(line, CARD_X + REPLY_X, top + BODY_H * 0.5, BODY, true, white(0.8), CARD_W - REPLY_X);
+            }
+
             if let Some(r) = entry.add {
+                let first = in_row(r, 2);
+                let open = self.unfold.pos.clamp(0.0, 1.0);
+                // the first is drawn last: the others slide out from under it
+                for (n, (kind, emoji)) in kinds(&a.reaction).iter().enumerate().rev() {
+                    if n > 0 && open < 0.01 { continue }
+                    let p = if n > 0 { p.alpha(open) } else { p };
+                    let b = in_row(r, n as u32 + 2);
+                    let b = Rect::new(first.x + (b.x - first.x) * open, b.y, b.w, b.h);
+                    let text = |s: &str, x: f32, cy: f32, size: i32, bold: bool, color: [f32; 4], width: f32| {
+                        let (run, _) = measure.fit_line_measured(s, width, size, bold);
+                        p.text(run.as_ptr(), x, plx_gfx::text::text_vcenter_y(size, i32::from(bold), cy), size, color, 0, i32::from(bold));
+                    };
+                    let on = focus == Some(card(i) + n as u32 + 2);
+                    // the one I left wears the theme's colour
+                    if a.reaction == *kind { p.rrect(Rect::new(b.x - 4.0, b.y - 4.0, b.w + 8.0, b.h + 8.0), b.h * 0.5 + 4.0, b.h * 0.5 + 4.0, accent) }
+                    if on { p.rrect(b, b.h * 0.5, b.h * 0.5, plx_ui::plx_look::FOCUS_FILL) } else { glass(p, b, false) }
+                    let w = measure.width_str(emoji, BODY, false);
+                    text(emoji, b.cx() - w * 0.5, b.cy(), BODY, false, if on { plx_ui::plx_look::FOCUS_INK } else { theme::TINT_WHITE }, w + 1.0);
+                }
                 let on = focus == Some(card(i) + 1);
                 if on { p.rrect(r, r.h * 0.5, r.h * 0.5, plx_ui::plx_look::FOCUS_FILL) } else { glass(p, r, false) }
                 let ink = if on { plx_ui::plx_look::FOCUS_INK } else { theme::TINT_WHITE };
@@ -260,10 +355,14 @@ impl Machine<InnerHost> for ActivityPage {
     fn step(&mut self, ev: &Self::Ev, cx: &Cx<'_, InnerHost>, fx: &mut Effects<'_, InnerHost>) -> Handled {
         match ev {
             ScreenEvent::Mount => {
+                self.reveal(cx.measure);
                 fx.push(self.seat_fx());
                 Handled::Yes
             }
-            ScreenEvent::Tick(_) => {
+            ScreenEvent::Tick(t) => {
+                let open = f32::from(u8::from(slot(self.state.sel) > 1));
+                self.unfold.step(open, 170.0, t.dt());
+                self.unfold.land_if_still(open, t.dt());
                 if self.load(&cx.views.inputs.watch_party.social) {
                     self.reveal(cx.measure);
                     fx.invalidate(plx_machine::present::Provenance::Input);
@@ -272,13 +371,33 @@ impl Machine<InnerHost> for ActivityPage {
                 Handled::Yes
             }
             ScreenEvent::FocusMoved { to, .. } => {
-                self.state.sel = self.clamp(to.elem);
+                let to = self.clamp(to.elem);
+                if entry_of(to) != entry_of(self.state.sel) { self.unfold.jump(0.0) }
+                self.state.sel = to;
                 self.reveal(cx.measure);
                 fx.invalidate(plx_machine::present::Provenance::Input);
                 Handled::Yes
             }
             ScreenEvent::Activate(key) => {
-                if let Some(a) = self.items.get(entry_of(*key)).filter(|a| !a.id.is_empty()) {
+                // the card opens and closes a long thread; only Add a comment writes
+                if !is_add(*key) {
+                    if let Some(a) = self.items.get(entry_of(*key)).filter(|a| a.comments.len() > SHOWN) {
+                        match self.open.iter().position(|id| *id == a.id) {
+                            Some(at) => { self.open.remove(at); }
+                            None => self.open.push(a.id.clone()),
+                        }
+                        self.state.opened = self.state.opened.wrapping_add(1);
+                        self.reveal(cx.measure);
+                        fx.invalidate(plx_machine::present::Provenance::Input);
+                    }
+                } else if slot(*key) > 1 {
+                    if let Some(a) = self.items.get(entry_of(*key)).filter(|a| !a.id.is_empty()) {
+                        let kind = kinds(&a.reaction)[slot(*key) as usize - 2].0;
+                        let kind = (a.reaction != kind).then_some(kind); // mine again takes it back
+                        fx.push(Fx::App(AppFx::WatchParty(WatchPartyReq::Social(SocialReq::React { id: a.id.clone(), kind }))));
+                    }
+                } else if let Some(a) = self.items.get(entry_of(*key)).filter(|a| !a.id.is_empty()) {
+                    if !self.open.contains(&a.id) { self.open.push(a.id.clone()) } // so the new one shows
                     let draft = self.unposted.as_ref().filter(|(at, _)| *at == a.id).map_or("", |(_, text)| text.as_str());
                     plx_ui::plx_look::ask::open_tagged(&a.id, words::add_comment(), words::friends_see(), words::add_comment(), draft);
                 }
@@ -298,7 +417,7 @@ impl Focusable<InnerHost> for ActivityPage {
             reachable: AxisMask::BOTH,
             edge: [EdgeRule::Geometric; 4],
             extent: Rect::new(CARD_X, TOP, CARD_W, 1080.0 - TOP),
-            len: self.items.len() * 2,
+            len: self.items.len() * PER as usize,
             elem: ElemKind::Bare, // OK activates, as on a row
         });
     }
@@ -310,6 +429,8 @@ impl Focusable<InnerHost> for ActivityPage {
             Dir::Down if !add && self.can_add(i) => Some(card(i) + 1),
             Dir::Down => (i + 1 < self.items.len()).then(|| card(i + 1)),
             Dir::Up if add => Some(card(i)),
+            Dir::Left if slot(key.elem) > 1 => Some(key.elem - 1),
+            Dir::Right if add && slot(key.elem) + 1 < PER => Some(key.elem + 1),
             Dir::Up => i.checked_sub(1).map(|p| card(p) + u32::from(self.can_add(p))),
             _ => None,
         };
@@ -319,7 +440,9 @@ impl Focusable<InnerHost> for ActivityPage {
         let i = entry_of(*key);
         let laid = self.lay(*key, cx.measure);
         let entry = laid.get(i)?;
-        let mut rect = if is_add(*key) { entry.add? } else { entry.card };
+        // folded away: nothing there to point at
+        if slot(*key) > 2 && (entry_of(self.state.sel) != i || slot(self.state.sel) < 2) { return None }
+        let mut rect = if is_add(*key) { in_row(entry.add?, slot(*key)) } else { entry.card };
         rect.y -= self.state.scroll as f32;
         Some(Placed { rect, rest_rect: rect, clip: Rect::FULL, index: Some(key.saturating_sub(1)) })
     }
@@ -346,7 +469,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_entry_is_its_card_and_its_button() {
-        assert_eq!((card(0), card(2), entry_of(5), entry_of(6), is_add(5), is_add(6)), (1, 5, 2, 2, false, true));
+    fn an_entry_is_its_card_and_its_row() {
+        assert_eq!((card(0), card(2), entry_of(17), entry_of(18), is_add(17), slot(18), slot(24)), (1, 17, 2, 2, false, 1, 7));
+    }
+
+    #[test]
+    fn it_opens_on_the_entry_asked_for() {
+        let of = |id: &str| Activity {
+            who: "ana".into(), avatar: String::new(), did: plx_plex::plex::community::Did::Rated, episode: None, stars: 0.5, text: String::new(), spoiler: false, date: String::new(), id: id.into(),
+            count: 0, comments: Vec::new(), reaction: String::new(), reactions: 2, reaction_types: vec!["LAUGH".into(), "LIKE".into()],
+        };
+        let all = [of(""), of("b"), of("c")];
+        assert_eq!([opened_on(&all, "c"), opened_on(&all, ""), opened_on(&all, "gone")], [2, 0, 0]);
+        assert_eq!(faces(&all[1]), ["👍", "😂"]);
+    }
+
+    #[test]
+    fn mine_comes_first() {
+        assert_eq!(kinds("LAUGH").iter().map(|k| k.0).collect::<Vec<_>>(), ["LAUGH", "LIKE", "LOVE", "APPLAUD", "QUESTION", "DISLIKE"]);
     }
 }

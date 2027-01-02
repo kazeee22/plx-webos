@@ -22,6 +22,8 @@ pub fn by(names: &[&str]) -> String {
 pub fn comment_count(n: usize) -> String {
     if n == 1 { pick("1 comment", "1 comentario").to_owned() } else { put("{n} comments", "{n} comentarios", &[("{n}", &n.to_string())]) }
 }
+pub fn no_comments() -> &'static str { pick("No comments yet", "Sin comentarios") }
+pub fn open_activity() -> &'static str { pick("Open activity", "Ver actividad") }
 pub fn activity_copy(title: &str) -> String {
     put("What you and your Plex friends did with {title}.", "Lo que tú y tus amigos de Plex hicieron con {title}.", &[("{title}", title)])
 }
@@ -29,6 +31,13 @@ pub fn watched() -> &'static str { pick("Watched", "Vio") }
 pub fn watchlisted() -> &'static str { pick("Added to Watchlist", "Añadió a su lista") }
 pub fn rated() -> &'static str { pick("Rated it", "Calificó") }
 pub fn reviewed() -> &'static str { pick("Reviewed", "Reseñó") }
+pub fn more_comments(n: usize) -> String {
+    if n == 1 { pick("View 1 more comment", "Ver 1 comentario más").to_owned() } else { put("View {n} more comments", "Ver {n} comentarios más", &[("{n}", &n.to_string())]) }
+}
+pub fn not_reacted() -> &'static str { pick("The reaction couldn’t be sent. Try again.", "No se pudo enviar la reacción. Inténtalo de nuevo.") }
+pub fn ratings_reviews() -> &'static str { pick("Ratings & Reviews", "Calificaciones y reseñas") }
+pub fn spoiler_hidden() -> &'static str { pick("Contains spoilers · OK to show", "Contiene spoilers · OK para mostrar") }
+pub fn fewer_comments() -> &'static str { pick("Show fewer comments", "Ver menos comentarios") }
 pub fn add_comment() -> &'static str { pick("Add a comment", "Añadir un comentario") }
 pub fn press_to_comment() -> &'static str { pick("Press OK to add a comment.", "Pulsa OK para añadir un comentario.") }
 pub fn friends_see() -> &'static str { pick("Your Plex friends see what you write here.", "Tus amigos de Plex ven lo que escribes aquí.") }
@@ -62,14 +71,6 @@ pub fn pass(plan: &str) -> String {
     if plan.is_empty() { "Plex Pass".to_owned() } else { format!("Plex Pass · {plan}") }
 }
 
-/// Stars out of five, as text.
-pub fn stars(n: f32, half: bool) -> String {
-    let whole = if half { n.floor() } else { n.round() }.clamp(0.0, 5.0) as usize;
-    let mut text = "\u{2605}".repeat(whole);
-    if half { if n.fract() >= 0.5 { text.push('\u{bd}') } } else { text.push_str(&"\u{2606}".repeat(5 - whole)) }
-    text
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
@@ -77,6 +78,5 @@ mod tests {
         assert_eq!([super::by(&["You"]), super::by(&["You", "Ana"]), super::by(&["You", "Ana", "Leo", "Zoe"])],
             ["Activity by You", "Activity by You and Ana", "Activity by You, Ana and 2 more"]);
         assert_eq!(super::by(&["Ana", "You"]), "Activity by Ana and you");
-        assert_eq!((super::stars(4.0, false), super::stars(3.5, true)), ("★★★★☆".into(), "★★★½".into()));
     }
 }

@@ -2069,6 +2069,12 @@ pub(crate) fn perform_hud_command(
             bridge.watch_party_ask(command == HudCommand::Previous, 0);
             return;
         }
+        // PlxTizen fork: past the first seconds ⏮ restarts the episode; pressed again, the one before (the Samsung app's `prevPress`)
+        HudCommand::Previous if plx_media::player::intended_pos_ns(&player.session) > 5_000_000_000 => {
+            if !bridge.watch_party_route(now, super::watch_party::Press::Seek { position_ns: 0 }) {
+                from_beginning(&mut player.session, pa);
+            }
+        }
         HudCommand::Previous => {
             queue_transport::step(&mut player.session, pa, QueueStep::Previous, pages, bridge);
             return;

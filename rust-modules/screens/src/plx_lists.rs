@@ -46,17 +46,18 @@ pub(crate) fn who(name: &str, me: &str) -> String {
     if name.eq_ignore_ascii_case(me) { words::you().to_owned() } else { name.to_owned() }
 }
 
-/// `Reviewed · S1 · E3 · Pilot · ★★★★☆ · “Great”`
-pub(crate) fn what(a: &Activity) -> String {
+/// `Reviewed · S1 · E3 · Pilot` and `“Great”`: the stars go between them, drawn.
+pub(crate) fn what(a: &Activity) -> (String, String) {
     let did = match a.did { Did::Watched => words::watched(), Did::Watchlisted => words::watchlisted(), Did::Rated => words::rated(), Did::Reviewed => words::reviewed(), Did::Commented => words::commented() };
     let mut parts = vec![did.to_owned()];
     if let Some((season, number, title)) = &a.episode {
         parts.push(plx_ui::fmt::episode_address(*season, *number));
         parts.push(title.clone());
     }
-    if a.stars > 0.0 { parts.push(words::stars(a.stars, false)) }
-    if a.spoiler { parts.push(words::spoilers().to_owned()) } else if !a.text.is_empty() { parts.push(format!("\u{201c}{}\u{201d}", a.text.split_whitespace().collect::<Vec<_>>().join(" "))) }
-    parts.join(" \u{b7} ")
+    let said = if a.spoiler { words::spoilers().to_owned() }
+        else if !a.text.is_empty() { format!("\u{201c}{}\u{201d}", a.text.split_whitespace().collect::<Vec<_>>().join(" ")) }
+        else { String::new() };
+    (parts.join(" \u{b7} "), said)
 }
 
 fn edition_line(e: &Edition) -> String {
@@ -167,10 +168,10 @@ mod tests {
 
     #[test]
     fn a_line_says_what_was_done() {
-        let a = Activity { who: "ana".into(), avatar: String::new(), did: Did::Reviewed, episode: Some((1, 3, "Pilot".into())), stars: 4.0, text: "So\ngood".into(), spoiler: false, date: String::new(), id: String::new(), count: 0, comments: Vec::new() };
-        let line = what(&a);
-        assert!(line.starts_with("Reviewed") && line.contains("Pilot") && line.contains("★★★★☆") && line.ends_with("“So good”"), "{line}");
-        assert!(what(&Activity { spoiler: true, ..a }).ends_with("Contains spoilers"));
+        let a = Activity { who: "ana".into(), avatar: String::new(), did: Did::Reviewed, episode: Some((1, 3, "Pilot".into())), stars: 4.0, text: "So\ngood".into(), spoiler: false, date: String::new(), id: String::new(), count: 0, comments: Vec::new(), reaction: String::new(), reactions: 0, reaction_types: Vec::new() };
+        let (did, said) = what(&a);
+        assert!(did.starts_with("Reviewed") && did.ends_with("Pilot") && said == "“So good”", "{did} {said}");
+        assert_eq!(what(&Activity { spoiler: true, ..a }).1, "Contains spoilers");
         assert_eq!((who("Ana", "ana"), who("leo", "ana")), ("You".into(), "leo".into()));
         let cut = Edition { rk: "1".into(), name: String::new(), dur_ms: 0, resolution: "4k".into() };
         assert_eq!((edition_name(&cut), edition_line(&cut)), ("Standard".into(), "4K".into()));

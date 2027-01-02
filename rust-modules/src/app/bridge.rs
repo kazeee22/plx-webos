@@ -4446,6 +4446,8 @@ impl Bridge<'_> {
         if plx_ui::plx_look::social::TOGETHER && self.retained.screen_inputs.settled {
             let who = self.watch_party.inbox.due(now).then(|| self.inbox_of());
             self.watch_party.pump_inbox(now, who);
+        }
+        if self.retained.screen_inputs.settled {
             let mail = self.watch_party.social.mail();
             if !mail.is_empty() {
                 let who = self.social_asker();

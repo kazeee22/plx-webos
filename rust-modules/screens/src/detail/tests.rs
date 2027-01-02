@@ -388,7 +388,7 @@ fn logical_hash_names_the_full_restore_target() {
         section: 2,
         col: 1,
         ep_text: true,
-        saved_col: [0, 1, 2, 3, 4, 5, 0, 0],
+        saved_col: [0, 1, 2, 3, 4, 5, 0, 0, 0],
         season: Some(2),
     };
     let right = left.clone();

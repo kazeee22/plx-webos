@@ -9,6 +9,20 @@ pub const ON: bool = !cfg!(any(test, feature = "test-support"));
 type Line = (&'static str, &'static str);
 /// Newest first.
 const EDITIONS: &[(u8, &[Line])] = &[
+    (3, &[
+        ("A title's page has its Ratings & Reviews, and you can react to your friends' activity.",
+         "La página de un título tiene sus Calificaciones y reseñas, y puedes reaccionar a la actividad de tus amigos."),
+        ("Rate titles and write reviews your Plex friends can see, and comment on their activity.",
+         "Califica títulos, escribe reseñas que ven tus amigos de Plex y comenta su actividad."),
+        ("Each profile has its own audio and subtitle languages.",
+         "Cada perfil tiene sus propios idiomas de audio y subtítulos."),
+        ("The previous button restarts the episode; press it again for the one before.",
+         "El botón anterior reinicia el episodio; púlsalo otra vez para el de antes."),
+        ("Settings has Send logs, for when something goes wrong.",
+         "Ajustes tiene Enviar registros, para cuando algo falla."),
+        ("New icons, a new Cinema red theme and more rows in Movies and TV Shows.",
+         "Iconos nuevos, un nuevo tema Rojo cine y más filas en Películas y Series."),
+    ]),
     (2, &[
         ("Watch together: on a title's page, under More. Friends join with the code, or you invite them there.",
          "Ver juntos: en la página de un título, en Más. Tus amigos se unen con el código, o los invitas ahí mismo."),

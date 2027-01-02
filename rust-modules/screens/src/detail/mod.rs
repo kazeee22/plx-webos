@@ -491,6 +491,8 @@ struct LayoutStamp {
     n_col: u32,
     n_extras: u32,
     n_sea: u32,
+    /// PlxTizen fork: the reviews row's height, 0 for none (set by `ensure_layout`).
+    n_rev: u32,
     flags: u8,
 }
 
@@ -534,6 +536,7 @@ impl LayoutStamp {
             n_col: collection::len(d) as u32,
             n_extras: d.extras.len() as u32,
             n_sea: d.seasons.len() as u32,
+            n_rev: 0,
             flags,
         }
     }
@@ -1158,7 +1161,8 @@ impl DetailScreen {
                 return c;
             }
         }
-        let stamp = LayoutStamp::of(d);
+        let mut stamp = LayoutStamp::of(d);
+        stamp.n_rev = if self.extra.reviews.is_empty() { 0 } else { self.review_h(measure) as u32 };
         if let Some(c) = self.layout.get() {
             if c.stamp == stamp {
                 return c;
@@ -1175,10 +1179,12 @@ impl DetailScreen {
     /// text measurement included — on every frame of every focus move. [`DetailScreen::band_open`]
     /// is what the cached number is lifted by at read time.
     fn section_block_h(
+        &self,
         section: i32,
         d: &Detail,
         measure: &dyn plx_machine::machine::Measure,
     ) -> f32 {
+        if section == section::SectionId::Reviews.raw() { return plx_sections::HEAD + self.review_h(measure) + 6.0 }
         if look::SECTIONS { return plx_sections::block_h(section) }
         match section {
             1 => season::ROW_H,
@@ -1255,7 +1261,7 @@ impl DetailScreen {
                 top[si] = y;
                 seen |= 1 << si;
             }
-            let h = Self::section_block_h(sec, d, measure);
+            let h = self.section_block_h(sec, d, measure);
             if si < section::SLOTS {
                 block[si] = h;
             }
@@ -1284,7 +1290,12 @@ impl DetailScreen {
         let mut out = [0; section::SLOTS];
         let mut n = 1;
         if let (true, Some(d)) = (look::SECTIONS, d) {
+            let mut reviews = !self.extra.reviews.is_empty();
             for id in plx_sections::order(d) {
+                // under Cast & Crew; ahead of what follows it where there is none
+                if reviews && !matches!(id, section::SectionId::Season | section::SectionId::Cast) {
+                    (out[n], n, reviews) = (section::SectionId::Reviews.raw(), n + 1, false);
+                }
                 out[n] = id.raw();
                 n += 1;
             }
@@ -1396,7 +1407,7 @@ impl DetailScreen {
         if (1..section::SLOTS).contains(&si) && c.seen & (1 << si) != 0 {
             return c.block[si] + self.band_open(section);
         }
-        Self::section_block_h(section, d, measure) + self.band_open(section)
+        self.section_block_h(section, d, measure) + self.band_open(section)
     }
 
     fn locate(&self, elem: u32, meta: plx_data::metadata::MetadataView<'_>) -> Option<Located> {
@@ -1447,6 +1458,9 @@ impl DetailScreen {
         }
         if let Some(i) = cast::locate(elem) {
             return Some(Located::Cast(i));
+        }
+        if let Some(i) = plx::review_at(elem) {
+            return Some(Located::Review(i));
         }
         about::locate(elem, tracks).map(Located::About)
     }
@@ -1799,6 +1813,16 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Focusable<H> f
                     len: self.cards(cards::Which::Cast, d).count(),
                     elem: ElemKind::Card,
                 }),
+                8 => out.push(GroupSpec {
+                    id: plx::REVIEW_GROUP,
+                    kind: GroupKind::Row { wrap: false },
+                    seat: Seat::Remembered,
+                    reachable: AxisMask::BOTH,
+                    edge: [EdgeRule::Geometric, EdgeRule::Geometric, EdgeRule::Stop, EdgeRule::Stop],
+                    extent: Rect::new(plx_ui::consts::MARGIN_X, top, plx_ui::consts::SCR_W - 2.0 * plx_ui::consts::MARGIN_X, self.block_h(8, d, measure)),
+                    len: self.extra.reviews.len(),
+                    elem: ElemKind::Card,
+                }),
                 5 => {
                     let tracks = self.tracks_available(meta);
                     out.push(GroupSpec {
@@ -1894,6 +1918,7 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Focusable<H> f
             Located::Cast(_) => return self.detail(meta).map_or(Step::Edge, |d| {
                 self.cast.neighbour::<H, _>(&self.cards(cards::Which::Cast, d), key, dir)
             }),
+            Located::Review(i) => row_move(i, self.extra.reviews.len(), dir).and_then(plx::review_elem),
             Located::About(i) => match (i, dir, self.tracks_available(meta)) {
                 (0, Dir::Down, true) => Some(about::LANGUAGES_ELEM),
                 (1, Dir::Up, _) => Some(about::CARD_ELEM),
@@ -2026,6 +2051,13 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Focusable<H> f
                 let top = self.section_top_at(4, d, measure, at) - vertical;
                 let frame = self.shelf_frame(4, d, top + head(cast::LABEL_H));
                 return self.cast.place(cx, &self.cards(cards::Which::Cast, d), key, frame, at);
+            }
+            Located::Review(i) => {
+                let d = d?;
+                let top = self.section_top_at(8, d, measure, at) - vertical;
+                let on = self.focused_index(cx.focus.current, plx::REVIEW_GROUP, meta).unwrap_or(i);
+                let r = plx::review_rect(i, on, top, self.review_h(measure));
+                (r, r, Some(i as u32))
             }
             Located::About(i) => {
                 let d = d?;
@@ -2252,6 +2284,8 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Focusable<H> f
                 Some(key) => return key,
                 None => cast::CAST_ELEM_RANGE_START,
             }
+        } else if group == plx::REVIEW_GROUP {
+            plx::review_elem(0).unwrap_or(about::CARD_ELEM)
         } else if look::SECTIONS && self.tracks_available(meta) {
             about::LANGUAGES_ELEM
         } else {
@@ -2319,6 +2353,7 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Focusable<H> f
             Located::CollectionHeading => collection::heading(d?.collection.as_ref()?)
                 .a11y(named("collection").name("heading"))
                 .into_owned(),
+            Located::Review(i) => A11y::new(named("reviews").index(i), A11yRole::Button),
             Located::About(0) => A11y::new(named("about").name("card"), A11yRole::Button),
             Located::About(_) => A11y::new(named("about").name("languages"), A11yRole::Button),
         })
@@ -2370,6 +2405,8 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Focusable<H> f
             if d.collection.is_some() {
                 out.extend(self.key_of(Located::CollectionHeading));
             }
+        } else if g == plx::REVIEW_GROUP {
+            out.extend((0..self.extra.reviews.len()).filter_map(|i| self.key_of(Located::Review(i))));
         } else if g == about::ABOUT_GROUP {
             out.extend(self.key_of(Located::About(0)));
             if self.tracks_available(meta) {
@@ -2406,6 +2443,7 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Focusable<H> f
                 at(self.cards(which, d).window_index::<H>(n)?)
             }
             (Some(Seg::Name("collection")), Some(Seg::Name("heading")), None, _) => Located::CollectionHeading,
+            (Some(Seg::Name("reviews")), Some(Seg::Index(i)), None, _) => Located::Review(i),
             (Some(Seg::Name("about")), Some(Seg::Name("card")), None, _) => Located::About(0),
             (Some(Seg::Name("about")), Some(Seg::Name("languages")), None, _) => Located::About(1),
             _ => return None,
@@ -2446,6 +2484,7 @@ impl DetailScreen {
             Located::Collection(i) => d.is_some_and(|d| i < collection::len(d)),
             Located::CollectionHeading => d.is_some_and(|d| collection::len(d) > 0),
             Located::Cast(i) => d.is_some_and(|d| i < self.cards(cards::Which::Cast, d).count()),
+            Located::Review(i) => i < self.extra.reviews.len(),
             Located::About(0) => d.is_some(),
             Located::About(1) => d.is_some() && self.tracks_available(meta),
             Located::About(_) => false,
@@ -3241,6 +3280,8 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Screen<H> for 
                             self.shelf_frame(4, d, row_y),
                         );
                     }
+                    8 => self.plx_draw_reviews(below_hero, top,
+                        match focus { Some(Located::Review(i)) => Some(i), _ => None }, f.measure),
                     5 if look::SECTIONS => self.plx_draw_about(below_hero, d, top, self.tracks_available(meta), focus == Some(Located::About(1)), f.measure),
                     5 => self.about_rows.draw(
                         below_hero,
@@ -4029,6 +4070,7 @@ enum Located {
     Related(usize),
     Extras(usize),
     Cast(usize),
+    Review(usize),
     About(usize),
     Collection(usize),
     CollectionHeading,
@@ -4048,6 +4090,7 @@ impl Located {
             Self::CollectionHeading => Some(collection::HEADING_ELEM),
             Self::Retry => Some(failed::RETRY_ELEM),
             Self::Cast(index) => cast::elem(index),
+            Self::Review(index) => plx::review_elem(index),
             Self::About(0) => Some(about::CARD_ELEM),
             Self::About(_) => Some(about::LANGUAGES_ELEM),
         }
@@ -4061,6 +4104,7 @@ impl Located {
             Self::Extras(_) => 6,
             Self::Collection(_) | Self::CollectionHeading => 7,
             Self::Cast(_) => 4,
+            Self::Review(_) => 8,
             Self::About(_) => 5,
         }
     }
@@ -4076,6 +4120,7 @@ impl Located {
             Self::CollectionHeading => collection::HEADING_GROUP,
             Self::Retry => failed::RETRY_GROUP,
             Self::Cast(_) => cast::CAST_GROUP,
+            Self::Review(_) => plx::REVIEW_GROUP,
             Self::About(_) => about::ABOUT_GROUP,
         }
     }
@@ -4083,7 +4128,7 @@ impl Located {
     fn index(self) -> usize {
         match self {
             Self::Hero(c) => c.elem() as usize,
-            Self::Season(i) | Self::Episode(i, _) | Self::Related(i) | Self::Extras(i) | Self::Cast(i)
+            Self::Season(i) | Self::Episode(i, _) | Self::Related(i) | Self::Extras(i) | Self::Cast(i) | Self::Review(i)
             | Self::Collection(i) => i,
             Self::CollectionHeading | Self::Retry => 0,
             Self::About(0) => 0,
@@ -5098,6 +5143,7 @@ impl DetailScreen {
                 if self.season_mode.open { self.switch_season(i, d, fx) } else { self.open_season(i, d, fx) }
             }
             Some(Located::About(0)) if look::SECTIONS => {}
+            Some(Located::Review(i)) => self.plx_open_review(i, fx, meta),
             Some(Located::Season(i)) => {
                 // A direct press skips the dwell entirely — pre-loading `season_settle` past the
                 // threshold fires on the very NEXT `tick` rather than after a full `SETTLE_S`.
@@ -5266,7 +5312,7 @@ impl DetailScreen {
                 use plx_appkit::{plx_social::SocialReq, watch_party::WatchPartyReq};
                 let Some(d) = self.detail(meta) else { return };
                 let page = if ctl == hero::HeroCtl::Edition { crate::registry::SettingsPage::PlxEditions } else { crate::registry::SettingsPage::PlxActivity };
-                fx.push(Fx::App(AppFx::WatchParty(WatchPartyReq::Social(SocialReq::Show { sid: d.sid, rk: d.rk.clone(), title: d.title.clone(), art: d.art.clone(), poster: d.thumb.clone() }))));
+                fx.push(Fx::App(AppFx::WatchParty(WatchPartyReq::Social(SocialReq::Show { sid: d.sid, rk: d.rk.clone(), title: d.title.clone(), art: d.art.clone(), poster: d.thumb.clone(), at: String::new() }))));
                 fx.push(Fx::App(AppFx::Loop(crate::registry::LoopReq::OpenSettings(page))));
             }
             hero::HeroCtl::Rate => {

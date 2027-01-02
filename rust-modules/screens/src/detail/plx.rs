@@ -158,6 +158,43 @@ pub(super) struct Extra {
     editions: usize,
     /// Stars set from this page, over what the item was read with.
     rated: Option<u8>,
+    /// The activities that carry stars or words, mine first.
+    pub(super) reviews: Vec<plx_plex::plex::community::Activity>,
+    /// The spoiler reviews opened.
+    pub(super) shown: Vec<String>,
+    /// The row's height, until the reviews or what is shown of them change.
+    review_h: std::cell::Cell<Option<f32>>,
+    /// The profile, to name its own.
+    me: String,
+}
+
+/// An element of the reviews row sits after the two of Information, in its range.
+const REVIEWS: u32 = super::about::ABOUT_ELEM_RANGE_START + 2;
+const REVIEWS_MAX: usize = 12;
+pub(super) const REVIEW_GROUP: GroupId = GroupId(40);
+const REVIEW_W: f32 = 557.0;
+const REVIEW_GAP: f32 = 38.0;
+// style.css `.dt-review*` at 1080 lines: the padding and border, who it is, the stars, and the words
+const REVIEW_PAD: f32 = 33.0;
+const REVIEW_WHO: f32 = 73.0;
+const REVIEW_STARS: f32 = 43.0;
+const REVIEW_WORDS: f32 = 13.0;
+const REVIEW_LINE: f32 = 31.3;
+/// The comments and reactions, at its bottom.
+const REVIEW_FOOT: f32 = 50.0;
+
+/// A card's height: as tall as what it holds.
+fn review_height(stars: bool, lines: usize) -> f32 {
+    2.0 * REVIEW_PAD + REVIEW_WHO + if stars { REVIEW_STARS } else { 0.0 } + REVIEW_WORDS + REVIEW_LINE * lines as f32 + REVIEW_FOOT
+}
+
+pub(super) fn review_elem(i: usize) -> Option<u32> { (i < REVIEWS_MAX).then_some(REVIEWS + i as u32) }
+pub(super) fn review_at(elem: u32) -> Option<usize> { elem.checked_sub(REVIEWS).map(|i| i as usize).filter(|&i| i < REVIEWS_MAX) }
+
+/// Card `i` of the row when card `on` is highlighted: three fit, so the row slides past the third.
+pub(super) fn review_rect(i: usize, on: usize, top: f32, h: f32) -> Rect {
+    let x = plx_ui::consts::MARGIN_X + (i as f32 - on.saturating_sub(2) as f32) * (REVIEW_W + REVIEW_GAP);
+    Rect::new(x, top + plx_sections::HEAD, REVIEW_W, h)
 }
 
 impl DetailScreen {
@@ -173,6 +210,7 @@ impl DetailScreen {
             fx.push(Fx::App(AppFx::WatchParty(WatchPartyReq::Social(ask))));
         } else if self.extra.revision == social.revision { return }
         self.extra.revision = social.revision;
+        self.extra.me = inputs.profile.user.as_ref().map_or_else(String::new, |u| u.title.clone());
         let me = inputs.profile.user.as_ref().map_or("", |u| u.title.as_str());
         let mut people: Vec<(String, String)> = Vec::new();
         for a in title.iter().flat_map(|t| &t.activity) {
@@ -181,6 +219,15 @@ impl DetailScreen {
         }
         let line = plx_ui::plx_look::activity::by(&people.iter().map(|p| p.0.as_str()).collect::<Vec<_>>());
         let editions = title.map_or(0, |t| t.editions.len());
+        let mut reviews: Vec<_> = title.iter().flat_map(|t| &t.activity).filter(|a| a.stars > 0.0 || !a.text.is_empty() || a.spoiler).cloned().collect();
+        reviews.retain(|a| matches!(a.did, plx_plex::plex::community::Did::Rated | plx_plex::plex::community::Did::Reviewed));
+        reviews.sort_by_key(|a| !a.who.eq_ignore_ascii_case(me));
+        reviews.truncate(REVIEWS_MAX);
+        if reviews != self.extra.reviews {
+            self.extra.reviews = reviews;
+            self.extra.review_h.set(None);
+            fx.invalidate(plx_machine::present::Provenance::Input);
+        }
         people.truncate(3);
         let rated = social.rated.iter().find(|(s, r, _)| (*s, r) == (d.sid, &d.rk)).map(|r| r.2);
         if rated != self.extra.rated {
@@ -401,5 +448,94 @@ mod tests {
     #[test]
     fn a_resolution_wears_its_p() {
         assert_eq!((resolution("1080"), resolution("4k"), resolution("")), ("1080p".into(), "4K".into(), String::new()));
+    }
+}
+
+impl DetailScreen {
+    /// OK on a review: a spoiler's words are shown; then, its entry in the title's Activity.
+    pub(super) fn plx_open_review<H: Host<Fx = AppFx>>(&mut self, i: usize, fx: &mut Effects<'_, H>, meta: plx_data::metadata::MetadataView<'_>) {
+        use plx_appkit::{plx_social::SocialReq, watch_party::WatchPartyReq};
+        let Some((id, spoiler)) = self.extra.reviews.get(i).map(|a| (a.id.clone(), a.spoiler)) else { return };
+        if spoiler && !self.extra.shown.contains(&id) {
+            self.extra.shown.push(id);
+            self.extra.review_h.set(None);
+            return;
+        }
+        let Some(d) = self.detail(meta) else { return };
+        fx.push(Fx::App(AppFx::WatchParty(WatchPartyReq::Social(SocialReq::Show { sid: d.sid, rk: d.rk.clone(), title: d.title.clone(), art: d.art.clone(), poster: d.thumb.clone(), at: id }))));
+        fx.push(Fx::App(AppFx::Loop(crate::registry::LoopReq::OpenSettings(crate::registry::SettingsPage::PlxActivity))));
+    }
+
+    /// A review's words as its card shows them, and whether they are a spoiler still hidden.
+    fn review_lines(&self, a: &plx_plex::plex::community::Activity, measure: &dyn Measure) -> (Vec<String>, bool) {
+        let hidden = a.spoiler && !self.extra.shown.contains(&a.id);
+        let words = if hidden { plx_ui::plx_look::activity::spoiler_hidden().to_owned() } else { a.text.split_whitespace().collect::<Vec<_>>().join(" ") };
+        (if words.is_empty() { Vec::new() } else { plx_ui::plx_widgets::lines(&words, REVIEW_W - 2.0 * REVIEW_PAD, 22, 4, measure) }, hidden)
+    }
+
+    /// The row's height: its tallest card's.
+    pub(super) fn review_h(&self, measure: &dyn Measure) -> f32 {
+        self.extra.review_h.get().unwrap_or_else(|| {
+            let h = self.extra.reviews.iter().map(|a| review_height(a.stars > 0.0, self.review_lines(a, measure).0.len())).fold(0.0, f32::max);
+            self.extra.review_h.set(Some(h));
+            h
+        })
+    }
+
+    pub(super) fn plx_draw_reviews(&self, p: Painter, top: f32, focus: Option<usize>, measure: &dyn Measure) {
+        plx_sections::draw_title(p, top, plx_ui::plx_look::activity::ratings_reviews(), measure);
+        let (on, h) = (focus.unwrap_or(0), self.review_h(measure));
+        for (i, a) in self.extra.reviews.iter().enumerate() {
+            let r = review_rect(i, on, top, h);
+            if r.x + r.w < 0.0 || r.x > plx_ui::consts::SCR_W { continue }
+            p.rrect(r, 26.0, 26.0, [22.0 / 255.0, 22.0 / 255.0, 32.0 / 255.0, 0.55]);
+            if focus == Some(i) { p.rring(r, 26.0, 4.9, theme::TINT_WHITE) }
+            let x = r.x + REVIEW_PAD;
+            plx_ui::plx_widgets::face(p, self.sid.raw(), &a.who, &a.avatar, Rect::new(x, r.y + 47.0, 46.0, 46.0), 20, measure);
+            plx_sections::line(p, &crate::plx_lists::who(&a.who, &self.extra.me), x + 60.0, r.y + 34.0, 38.0, 30, theme::TEXT_PRIMARY, true, measure);
+            let when = plx_appkit::plx_social::local_day(&a.date).map(|[y, m, d]| plx_ui::plx_look::title::words::date(&format!("{y}-{m:02}-{d:02}"))).unwrap_or_default();
+            plx_sections::line(p, &when, x + 60.0, r.y + 75.0, 30.0, 25, theme::with_a(theme::TINT_WHITE, 0.65), false, measure);
+            let mut y = r.y + REVIEW_PAD + REVIEW_WHO;
+            if a.stars > 0.0 {
+                plx_ui::plx_look::rate::five(p, x, y + 30.0, 29.0, a.stars, theme::with_a(theme::TINT_WHITE, 0.9));
+                y += REVIEW_STARS;
+            }
+            y += REVIEW_WORDS;
+            let (lines, hidden) = self.review_lines(a, measure);
+            for line in lines {
+                plx_sections::line(p, &line, x, y, REVIEW_LINE, 22, theme::with_a(theme::TINT_WHITE, if hidden { 0.65 } else { 1.0 }), false, measure);
+                y += REVIEW_LINE;
+            }
+            // what friends left under it, and where OK goes
+            use plx_ui::plx_look::activity as words;
+            let (top, ink) = (r.y + r.h - REVIEW_PAD - 33.0, theme::with_a(theme::TINT_WHITE, 0.85));
+            let mut x = x;
+            if a.reactions > 0 {
+                let faces = crate::plx_activity::faces(a);
+                x += plx_sections::line(p, &format!("{} {}", faces[..faces.len().min(3)].concat(), a.reactions), x, top, 33.0, 23, ink, false, measure) + 18.0;
+            }
+            let n = a.comments.len();
+            if n > 0 || a.reactions == 0 {
+                plx_ui::icons::draw(p, Icon::Comment, Rect::new(x, top + 3.5, 26.0, 26.0), ink);
+                let said = if n > 0 { words::comment_count(n) } else { words::no_comments().to_owned() };
+                plx_sections::line(p, &said, x + 36.0, top, 33.0, 23, ink, false, measure);
+            }
+            if focus == Some(i) && !hidden {
+                let (right, w) = (r.x + r.w - REVIEW_PAD, measure.width_str(words::open_activity(), 23, true));
+                plx_sections::line(p, words::open_activity(), right - 30.0 - w, top, 33.0, 23, theme::TINT_WHITE, true, measure);
+                plx_ui::icons::draw(p, Icon::Chevron, Rect::new(right - 26.0, top + 3.5, 26.0, 26.0), theme::TINT_WHITE);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    #[test]
+    fn a_card_is_as_tall_as_what_it_holds() {
+        assert_eq!(review_height(true, 0), 245.0, "stars and the comments' line, as on the Samsung");
+        assert!(review_height(true, 4) > review_height(true, 1) && review_height(false, 1) < review_height(true, 1));
     }
 }

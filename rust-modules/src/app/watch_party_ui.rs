@@ -71,6 +71,11 @@ fn relay_trigger() -> Option<String> {
 
 impl Bridge<'_> {
     pub(crate) fn execute_watch_party_request(&mut self, request: WatchPartyReq, now: u32) {
+        // PlxTizen fork: activity, ratings and comments need no relay
+        if let WatchPartyReq::Social(req) = request {
+            let who = self.social_asker();
+            return self.watch_party.social.ask(req, who);
+        }
         if plx_ui::plx_look::social::TOGETHER { return self.execute_ours(request, now) }
         let asked = request.asked();
         let request = match step_of(request) {
@@ -110,14 +115,10 @@ impl Bridge<'_> {
                 let me = self.seated_in_room();
                 self.watch_party.invite_ours(&uid, &me);
             }
-            WatchPartyReq::Social(req) => {
-                let who = self.social_asker();
-                self.watch_party.social.ask(req, who);
-            }
             WatchPartyReq::Leave | WatchPartyReq::End => self.watch_party.leave_ours(),
             WatchPartyReq::SearchAgain => self.watch_party.search_ours(),
             WatchPartyReq::Create | WatchPartyReq::EveryoneControls(_) | WatchPartyReq::Lock(_) | WatchPartyReq::MakeHost { .. }
-            | WatchPartyReq::AcceptMismatch | WatchPartyReq::DeclineMismatch | WatchPartyReq::AcceptNotice => {}
+            | WatchPartyReq::AcceptMismatch | WatchPartyReq::DeclineMismatch | WatchPartyReq::AcceptNotice | WatchPartyReq::Social(_) => {}
         }
     }
 }

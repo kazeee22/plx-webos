@@ -90,11 +90,10 @@ impl<H: ContentLike> CardSource<H> for Cards<'_> {
                 y += size as f32 * 1.25 + 4.3;
             }
         } else if self.row == RATED && m.stars > 0.0 {
-            let text = words::stars(m.stars, true);
-            let (run, w) = measure.fit_line_measured(&text, r.w, 21, false);
+            let w = plx_ui::plx_look::rate::five_width(20.0);
             let badge = Rect::new(r.x + 9.7, r.y + r.h - 9.7 - 35.0, w + 23.8, 35.0);
             p.rrect(badge, 16.2, 16.2, [10.0 / 255.0, 8.0 / 255.0, 14.0 / 255.0, 0.78]);
-            p.text(run.as_ptr(), badge.x + 11.9, plx_gfx::text::text_vcenter_y(21, 0, badge.cy()), 21, plx_ui::plx_look::title::AMBER, 0, 0);
+            plx_ui::plx_look::rate::five(p, badge.x + 11.9, badge.cy(), 20.0, m.stars, theme::with_a(theme::TINT_WHITE, 0.7));
         }
     }
 }

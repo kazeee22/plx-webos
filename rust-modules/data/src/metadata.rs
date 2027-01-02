@@ -1124,7 +1124,7 @@ pub struct Episode {
 
 /// One slot per [`Spot`] section id. Section 6 is extras, 7 the collection shelf. Do not shrink
 /// this without a migration of remembered columns.
-pub const SPOT_SECTION_SLOTS: usize = 8;
+pub const SPOT_SECTION_SLOTS: usize = 9;
 
 /// One extra row. Play fields match [`Episode`]. A row with an empty part is still a shelf tile;
 /// OK refuses it.

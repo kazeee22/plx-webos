@@ -28,6 +28,7 @@ pub(super) enum Id {
     Forced,
     Anime,
     OnTop,
+    SendLogs,
 }
 
 impl Id {
@@ -52,6 +53,7 @@ impl Id {
             Id::Forced => "forced_subtitles",
             Id::Anime => "anime_language",
             Id::OnTop => "languages_on_top",
+            Id::SendLogs => "send_logs",
         }
     }
 }
@@ -145,7 +147,8 @@ pub(super) fn form(inputs: &RootInputs, v: &Values, plaintext: Item) -> Form<Roo
     let s = door(section(words::system()), RootId::About, SettingsPage::About, words::about(), words::about_sub(), "");
     let s = door(s, RootId::Diagnostics, SettingsPage::Diagnostics, msg::settings_trace_section(), msg::settings_diagnostics_detail(),
         diagnostics::root_value(inputs.trace));
-    let system = door(s, RootId::Legal, SettingsPage::Legal, msg::settings_legal_title(), msg::settings_legal_detail(), "");
+    let s = door(s, RootId::Legal, SettingsPage::Legal, msg::settings_legal_title(), msg::settings_legal_detail(), "");
+    let system = s.item_if(on, RootId::Plx(Id::SendLogs), RowKind::Button, Action::Plx(Id::SendLogs), Row::new(words::send_logs()).detail(words::send_logs_sub()));
 
     [home, appearance, playback, social, profile, language, lg, plaintext, system].into_iter().fold(Form::new(), Form::section)
 }
@@ -155,6 +158,11 @@ pub(super) fn flip(id: Id, v: &Values, fx: &mut Effects<'_, InnerHost>) {
     // nothing waits for the receipt: the row follows the stored value (`Values::read`)
     let (reply, _) = std::sync::mpsc::channel();
     let plx = |change: fn(&mut PlxPrefs, u8), on: bool, reply| PreferenceCmd::Plx { change, value: u8::from(!on), reply };
+    if id == Id::SendLogs {
+        use plx_appkit::{plx_social::SocialReq, watch_party::WatchPartyReq};
+        fx.push(Fx::App(AppFx::WatchParty(WatchPartyReq::Social(SocialReq::SendLogs))));
+        return;
+    }
     let cmd = match id {
         Id::Autoplay => PreferenceCmd::Choose(
             plx_media::route::Choice::NextEpisode(if v.autoplay { NextEpisodeMode::Off } else { NextEpisodeMode::Countdown }), reply),
@@ -168,7 +176,7 @@ pub(super) fn flip(id: Id, v: &Values, fx: &mut Effects<'_, InnerHost>) {
         Id::Spoilers => plx(|p, on| p.hide_spoilers = on == 1, v.plx.hide_spoilers, reply),
         Id::Friends => plx(|p, on| p.friends_activity = on == 1, v.plx.friends_activity, reply),
         Id::Watchlist => plx(|p, on| p.watchlist = on == 1, v.plx.watchlist, reply),
-        Id::Theme | Id::Hero | Id::Background | Id::Audio | Id::Subtitles | Id::SubtitleStyle | Id::SubtitleMode | Id::Forced | Id::Anime | Id::OnTop => return,
+        Id::Theme | Id::Hero | Id::Background | Id::Audio | Id::Subtitles | Id::SubtitleStyle | Id::SubtitleMode | Id::Forced | Id::Anime | Id::OnTop | Id::SendLogs => return,
     };
     fx.push(Fx::App(AppFx::Preferences(cmd)));
 }
@@ -191,7 +199,7 @@ mod tests {
         let names: Vec<_> = rows.clone().map(|i| table.a11y_name(i).unwrap()).collect();
         assert_eq!(names, ["favourites", "theme", "hero", "background", "editions", "autoplay", "skip_intros", "spoilers", "audio_language",
             "anime_language", "subtitle_language", "languages_on_top", "subtitle_style", "friends", "watchlist", "auto_sign_in", "language", "playback", "subtitle_mode",
-            "forced_subtitles", "about", "diagnostics", "legal"]);
+            "forced_subtitles", "about", "diagnostics", "legal", "send_logs"]);
         let keys: std::collections::BTreeSet<u32> = rows.map(|i| table.key_at(i).unwrap().0).collect();
         assert_eq!(keys.len(), names.len(), "no two rows share a key");
     }

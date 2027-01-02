@@ -27,6 +27,10 @@ pub struct Activity {
     /// How many the feed counts, and what was read of them.
     pub count: i64,
     pub comments: Vec<Comment>,
+    /// Mine (`LIKE`, `LOVE`…), empty for none; how many there are and of which kinds.
+    pub reaction: String,
+    pub reactions: u64,
+    pub reaction_types: Vec<String>,
 }
 
 /// What someone wrote under an activity.
@@ -67,7 +71,7 @@ pub struct Profile {
 }
 
 const FEED: &str = "query GetActivityFeed($first: PaginationInt!, $types: [ActivityType!]!, $metadataID: ID, $includeDescendants: Boolean) { \
-activityFeed(first: $first, types: $types, metadataID: $metadataID, includeDescendants: $includeDescendants) { nodes { __typename id commentCount date \
+activityFeed(first: $first, types: $types, metadataID: $metadataID, includeDescendants: $includeDescendants) { nodes { __typename id commentCount reaction reactionsCount reactionsTypes date \
 userV2 { username avatar } metadataItem { type title index parent { index } } \
 ... on ActivityReview { reviewRating: rating reviewText: message reviewSpoilers: hasSpoilers } \
 ... on ActivityWatchReview { watchReviewRating: rating watchReviewText: message watchReviewSpoilers: hasSpoilers } \
@@ -76,6 +80,7 @@ userV2 { username avatar } metadataItem { type title index parent { index } } \
 const COMMENTS: &str = "query getActivityComments($id: ID!, $first: PaginationInt) { \
 activityCommentsV2(first: $first, id: $id) { nodes { date message user { username avatar } } } }";
 const ADD_COMMENT: &str = "mutation createComment($input: CreateCommentInput!) { createComment(input: $input) { __typename } }";
+const REACT: &str = "mutation reactToActivity($input: ReactToActivityInput!) { reactToActivity(input: $input) { reaction reactionsCount reactionsTypes } }";
 const MY_REVIEW: &str = "query MyReview($metadataID: ID!) { metadataReviewV2(metadata: {id: $metadataID}, ignoreFutureMetadata: true) { \
 ... on ActivityRating { id a: rating } ... on ActivityWatchRating { id b: rating } \
 ... on ActivityReview { id c: rating cm: message cs: hasSpoilers } ... on ActivityWatchReview { id d: rating dm: message ds: hasSpoilers } } }";
@@ -121,6 +126,13 @@ impl AccountClient {
         self.community(ADD_COMMENT, json!({ "input": { "activity": activity, "message": text } })).is_some_and(|d| !d["createComment"].is_null())
     }
 
+    /// Leave `kind` on an activity, or take mine back with `None`. The activity's reactions as they now are: mine, how many, which.
+    pub fn react(&self, activity: &str, kind: Option<&str>) -> Option<(String, u64, Vec<String>)> {
+        let d = self.community(REACT, json!({ "input": { "activity": activity, "type": kind } }))?;
+        let n = &d["reactToActivity"];
+        (!n.is_null()).then(|| (text(n, "reaction"), reaction_count(n), reaction_types(n)))
+    }
+
     /// This profile's own review or rating of a title: its id, stars (0..10), words and spoiler mark.
     pub fn my_review(&self, hex: &str) -> Option<(String, u8, String, bool)> {
         let data = self.community(MY_REVIEW, json!({ "metadataID": hex }))?;
@@ -141,6 +153,19 @@ impl AccountClient {
 
     pub fn delete_review(&self, id: &str) -> bool {
         self.community(REMOVE_ACTIVITY, json!({ "input": { "id": id } })).is_some_and(|d| !d["removeActivity"].is_null())
+    }
+
+    /// The app's last lines into a server's own log (`POST /log`, as the Samsung app's `sendLogs`). Only its owner may
+    /// write there, so the token is this account's for that server, not the profile's. Whether every part landed.
+    pub fn send_log(&self, base: &str, machine_id: &str, lines: &[&str]) -> bool {
+        let Ok(all) = self.resources() else { return false };
+        let Some(token) = all.into_iter().find(|r| r.client_identifier == machine_id).map(|r| r.access_token) else { return false };
+        let headers = [format!("X-Plex-Token: {token}"), "Content-Type: text/plain".to_owned()];
+        lines.chunks(50).all(|part| {
+            let body = part.iter().map(|l| format!("level=2&source=PlxTizen&message={}", form_encoded(l))).collect::<Vec<_>>().join("\n");
+            plx_net::net::request_evidence(&format!("{base}/log"), &headers, "POST", Some(body.as_bytes()), plx_net::net::API, false, Some(1 << 16), None)
+                .is_ok_and(|answer| (200..300).contains(&answer.status))
+        })
     }
 
     pub fn profile(&self) -> Option<Profile> {
@@ -177,10 +202,14 @@ impl AccountClient {
     }
 }
 
+fn form_encoded(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { char::from(b).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
 fn text(v: &Value, key: &str) -> String { v.get(key).and_then(Value::as_str).unwrap_or_default().trim().to_owned() }
 
 /// Plex keeps 0–10 (five stars are 10).
-fn stars(rating: f64) -> f32 { (if rating > 5.0 { rating / 2.0 } else { rating }) as f32 }
+fn stars(rating: f64) -> f32 { (rating / 2.0) as f32 }
 
 fn episode(item: &Value) -> Option<(i64, i64, String)> {
     text(item, "type").eq_ignore_ascii_case("episode").then(|| (item["parent"]["index"].as_i64().unwrap_or(0), item["index"].as_i64().unwrap_or(0), text(item, "title")))
@@ -196,10 +225,15 @@ fn activity(node: &Value) -> Option<Activity> {
     let spoiler = !words.is_empty() && (node["reviewSpoilers"] == true || node["watchReviewSpoilers"] == true);
     Some(Activity {
         who: Some(text(&node["userV2"], "username")).filter(|n| !n.is_empty())?, avatar: text(&node["userV2"], "avatar"), did,
-        episode: episode(&node["metadataItem"]), stars: stars(rating), text: if spoiler { String::new() } else { words }, spoiler, date: text(node, "date"),
+        episode: episode(&node["metadataItem"]), stars: stars(rating), text: words, spoiler, date: text(node, "date"),
         id: text(node, "id"), count: node["commentCount"].as_i64().unwrap_or(0), comments: Vec::new(),
+        reaction: text(node, "reaction"), reactions: reaction_count(node), reaction_types: reaction_types(node),
     })
 }
+
+/// A number or its text, as the API gives it.
+fn reaction_count(node: &Value) -> u64 { let n = &node["reactionsCount"]; n.as_u64().or_else(|| n.as_str().and_then(|t| t.parse().ok())).unwrap_or(0) }
+fn reaction_types(node: &Value) -> Vec<String> { node["reactionsTypes"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_owned)).collect() }
 
 fn comments(nodes: &Value) -> Vec<Comment> {
     nodes.as_array().into_iter().flatten().map(|n| Comment { who: text(&n["user"], "username"), avatar: text(&n["user"], "avatar"), text: text(n, "message"), date: text(n, "date") })
@@ -239,7 +273,7 @@ mod tests {
         let got: Vec<_> = feed.as_array().unwrap().iter().filter_map(activity).collect();
         assert_eq!(got.len(), 3, "nobody's is left out");
         assert_eq!((got[0].who.as_str(), got[0].did, got[0].stars, got[0].text.as_str()), ("ana", Did::Reviewed, 4.5, "Great"));
-        assert_eq!((got[1].text.as_str(), got[1].spoiler), ("", true), "a spoiler stays unsaid");
+        assert_eq!((got[1].text.as_str(), got[1].spoiler), ("He dies", true), "a spoiler is kept, and drawn only when asked for");
         assert_eq!((got[2].did, got[2].episode.clone()), (Did::Watched, Some((2, 1, "Pilot".into()))));
     }
 
@@ -260,6 +294,7 @@ mod tests {
         let got = entries(&nodes);
         assert_eq!(got.len(), 2);
         assert_eq!((got[0].title.as_str(), got[0].show, got[0].art.as_str(), got[0].episode.as_ref().map(|e| (e.0, e.1))), ("Lost", true, "https://p/wide", Some((2, 1))));
-        assert_eq!((got[1].guid.as_str(), got[1].stars, got[1].text.as_str(), got[1].year), ("plex://movie/5d7768", 4.0, "Nice", 1995));
+        assert_eq!((got[1].guid.as_str(), got[1].stars, got[1].text.as_str(), got[1].year), ("plex://movie/5d7768", 2.0, "Nice", 1995));
+        assert_eq!(stars(1.0), 0.5, "half a star is a half");
     }
 }
