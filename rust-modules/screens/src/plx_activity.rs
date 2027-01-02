@@ -229,7 +229,7 @@ impl ActivityPage {
                 let on = focus == Some(card(i) + 1);
                 if on { p.rrect(r, r.h * 0.5, r.h * 0.5, plx_ui::plx_look::FOCUS_FILL) } else { glass(p, r, false) }
                 let ink = if on { plx_ui::plx_look::FOCUS_INK } else { theme::TINT_WHITE };
-                plx_ui::icons::draw(p, Icon::Cc, Rect::new(r.x + 30.0, r.cy() - 14.0, 28.0, 28.0), ink);
+                plx_ui::icons::draw(p, Icon::CommentAdd, Rect::new(r.x + 30.0, r.cy() - 14.0, 28.0, 28.0), ink);
                 text(words::add_comment(), r.x + 70.0, r.cy(), BODY, true, ink, r.w - 90.0);
             }
         }

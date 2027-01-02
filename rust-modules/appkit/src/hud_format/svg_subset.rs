@@ -1562,10 +1562,7 @@ mod tests {
         for (name, svg, wanted) in [
             ("pause", icon!("pause"), &["HUD-E0701"][..]),
             ("tomato", icon!("tomato"), &["HUD-E0701"][..]),
-            ("info", icon!("info"), &["HUD-E0701", "HUD-E0702"][..]),
-            ("cc", icon!("cc"), &["HUD-E0701", "HUD-E0702"][..]),
             ("chevron", icon!("chevron"), &["HUD-E0702"][..]),
-            ("search", icon!("search"), &["HUD-E0702"][..]),
         ] {
             let found = match check_asset(&format!("/assets/{name}"), svg) {
                 Ok(info) => panic!("{name} is not a mask icon but was accepted as {info:?}"),

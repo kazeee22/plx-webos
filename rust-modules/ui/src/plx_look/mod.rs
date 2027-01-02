@@ -7,6 +7,7 @@
 
 pub mod backdrop;
 pub mod find;
+pub mod langs;
 pub mod library;
 pub mod news;
 pub mod player;

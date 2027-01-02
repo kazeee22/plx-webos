@@ -2,7 +2,9 @@
 use plx_appkit::{plx_social::SocialReq, watch_party::WatchPartyReq};
 use plx_machine::machine::{Edge, Fx, InputKind, MachineId};
 use plx_screens::registry::AppFx;
-use plx_ui::plx_look::{ask, rate};
+use plx_ui::plx_look::{ask, langs, rate};
+use plx_plex::plex::session::PlxPrefs;
+use plx_screens::registry::PreferenceCmd;
 
 /// Before the pages get their keys. The keyboard's box, when it is over this one, comes first (`plx_ask`).
 pub(super) fn inputs(app: &mut super::App) {
@@ -26,3 +28,39 @@ pub(super) fn inputs(app: &mut super::App) {
         }
     }
 }
+
+/// The language step, once for the television, after a first run's library question: as in the Samsung app.
+pub(super) fn ask_languages() {
+    let session = plx_plex::plex::session::peek();
+    let p = session.plx();
+    if p.langs_asked || !p.audio_lang[0].is_empty() || !p.sub_lang[0].is_empty() { return }
+    write(|p, _| p.langs_asked = true, 0);
+    langs::open(PlxPrefs::LANGS.iter().map(|&code| (code, if code.len() < 2 || code == "off" { String::new() } else { plx_plex::plex::languages::label(code).to_string() })).collect());
+}
+
+fn write(change: fn(&mut PlxPrefs, u8), value: u8) {
+    super::preferences::execute(PreferenceCmd::Plx { change, value, reply: std::sync::mpsc::channel().0 });
+}
+
+/// The keys while the language list is up.
+pub(super) fn language_inputs(app: &mut super::App) {
+    if !langs::on() { return }
+    let mut keys = Vec::new();
+    app.inputs.retain(|e| match &e.kind {
+        InputKind::Key { edge: Edge::Up, .. } => true,
+        InputKind::Key { key, .. } => { keys.push(*key); false }
+        _ => false,
+    });
+    for key in keys {
+        app.note_presentation_damage(plx_machine::present::Provenance::Input);
+        let Some((list, i)) = langs::key(key) else { continue };
+        match list {
+            langs::AUDIO => write(|p, i| p.audio_lang[0] = lang(i), i),
+            langs::AUDIO_THEN => write(|p, i| p.audio_lang[1] = lang(i), i),
+            langs::SUB => write(|p, i| p.sub_lang[0] = lang(i), i),
+            _ => write(|p, i| p.sub_lang[1] = lang(i), i),
+        }
+    }
+}
+
+fn lang(i: u8) -> String { PlxPrefs::LANGS.get(usize::from(i)).copied().unwrap_or_default().to_owned() }

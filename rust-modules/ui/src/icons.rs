@@ -37,6 +37,8 @@ pub enum Icon {
     /// rasterize at icon and artwork sizes without unsupported filters.
     Agreement,
     Cc,
+    /// PlxTizen fork: a comment to add (the activity timeline).
+    CommentAdd,
     Audio,
     Check,
     Chevron, // points RIGHT; the directional variants below are separate masks (the
@@ -329,6 +331,7 @@ fn src(id: Icon) -> &'static str {
     match id {
         Icon::Agreement => include_str!("../../../assets/icons/agreement.svg"),
         Icon::Cc => include_str!("../../../assets/icons/cc.svg"),
+        Icon::CommentAdd => include_str!("../../../assets/icons/comment-add.svg"),
         Icon::Audio => include_str!("../../../assets/icons/audio.svg"),
         Icon::Check => include_str!("../../../assets/icons/check.svg"),
         Icon::Chevron => include_str!("../../../assets/icons/chevron.svg"),
