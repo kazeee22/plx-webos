@@ -231,6 +231,11 @@ impl Social {
             }
             Got::Commented(_, _, id, text, false) => self.view.unposted = Some((id, text)),
             Got::Rated(sid, rk, stars, ok) => {
+                // the timeline was read when the page opened: read it again, for what was just rated or written
+                if let (true, true, Some((_, _, Some(hex))), Some(account)) = (ok, who.activity, self.rating.clone().filter(|r| (r.0, &r.1) == (sid, &rk)), who.account.clone()) {
+                    let rk = rk.clone();
+                    self.work("plx-activity", move || Some(Got::Activity(sid, rk, client(&account).title_activity(&hex)?)));
+                }
                 plx_ui::plx_look::rate::done(ok);
                 if let (Some(stars), true) = (stars, ok) {
                     self.view.rated.retain(|(s, r, _)| (*s, r) != (sid, &rk));
