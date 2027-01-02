@@ -146,8 +146,9 @@ impl State {
         if self.everywhere && here(m) {
             let s = tile.scale;
             let disc = Rect::new(r.x + 8.6 * s, r.y + 8.6 * s, 36.7 * s, 36.7 * s);
-            p.rrect(disc, disc.w * 0.5, disc.w * 0.5, theme::RESUME_FILL);
-            plx_ui::icons::draw(p, plx_ui::icons::Icon::Play, disc.scaled(0.62), [0.067, 0.067, 0.067, 1.0]);
+            let look = plx_ui::plx_look::themes::current(); // the theme's color, as the Samsung app's .stile-avail
+            p.rrect(disc, disc.w * 0.5, disc.w * 0.5, look.accent);
+            plx_ui::icons::draw(p, plx_ui::icons::Icon::Play, disc.scaled(0.62), if look.id == "netflix" { theme::TINT_WHITE } else { [0.067, 0.067, 0.067, 1.0] });
         }
         let year = if m.year > 0 { m.year.to_string() } else { String::new() };
         small_tile(p, tile, &m.title, &year, measure);

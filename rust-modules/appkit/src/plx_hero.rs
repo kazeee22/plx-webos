@@ -225,17 +225,17 @@ pub fn draw_button(p: Painter, r: Rect, icon: Icon, label: &str, focused: bool, 
 }
 
 /// [`draw_button`] with a mark of the caller's own.
-pub fn draw_button_with(p: Painter, r: Rect, label: &str, focused: bool, on: bool, measure: &dyn Measure, mark: impl Fn(Painter, Rect, [f32; 4])) {
+pub fn draw_button_with(p: Painter, r: Rect, label: &str, focused: bool, _on: bool, measure: &dyn Measure, mark: impl Fn(Painter, Rect, [f32; 4])) {
     let cy = r.cy();
     let glyph = |x: f32| Rect::new(x, cy - BTN_ICON * 0.5, BTN_ICON, BTN_ICON);
     let r2 = BTN_H * 0.5;
     if focused {
         p.rrect(r, r2, r2, look::FOCUS_FILL);
-        mark(p, glyph(r.x + 30.2), if on { look::AMBER } else { look::FOCUS_INK });
+        mark(p, glyph(r.x + 30.2), look::FOCUS_INK);
         run(p, label, r.x + 30.2 + BTN_ICON + 15.1, r.y, r.h, BTN_SIZE, look::FOCUS_INK, false, measure);
     } else {
         plx_ui::plx_widgets::glass(p, r, false);
-        mark(p, glyph(r.cx() - BTN_ICON * 0.5), if on { look::AMBER } else { WHITE });
+        mark(p, glyph(r.cx() - BTN_ICON * 0.5), WHITE);
     }
 }
 

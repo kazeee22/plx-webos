@@ -2271,7 +2271,7 @@ fn draw_label_block(
         let mut at = at;
         if label.started {
             let y = bottom + line.top + 5.0;
-            crate::icons::draw(p.alpha(line.alpha), crate::icons::Icon::Play, Rect::new(at.x - 6.0, y, MARK, MARK), theme::RESUME_FILL);
+            crate::icons::draw(p.alpha(line.alpha), crate::icons::Icon::Play, Rect::new(at.x - 6.0, y, MARK, MARK), crate::plx_look::themes::current().accent); // PlxTizen fork: the theme's, as in the Samsung app
             at.x += mark_w;
             at.w -= mark_w;
             // a title that fits must still fit after the subtraction's rounding: the marquee draws nothing for it
