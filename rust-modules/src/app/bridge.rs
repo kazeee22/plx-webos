@@ -545,6 +545,7 @@ impl SeatWatch {
         plx_media::route::restore_profile_rows(&record, &seat,
             plx_media::route::Overrides { quality: crate::dev::playback_quality_override() });
         let seated = seat.user().is_some();
+        seat_languages(&seat);
         self.restored = seat;
         self.cache_stale = seated && settled.is_none();
         if seated && std::mem::take(&mut self.arm_pending) {
@@ -566,8 +567,18 @@ impl SeatWatch {
         plx_media::route::restore_profile_rows(&settled, &self.restored,
             plx_media::route::Overrides { quality: crate::dev::playback_quality_override() });
         self.cache_stale = false;
+        seat_languages(&self.restored);
         Some(self.restored.clone())
     }
+}
+
+/// PlxTizen fork: the languages are each profile's own (`PlxPrefs::seat`).
+fn seat_languages(seat: &plx_plex::plex::session::Seat) {
+    let Some(user) = seat.user().map(str::to_owned) else { return };
+    let _ = plx_base::storage_worker::submit_retained(move || {
+        plx_plex::plex::session::set_plx(|p| p.seat(&user));
+        plx_machine::present::wake_from_worker();
+    });
 }
 
 /// What the bridge lends the dispatcher, and what it collects for the loop.

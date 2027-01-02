@@ -29,12 +29,13 @@ pub(super) fn inputs(app: &mut super::App) {
     }
 }
 
-/// The language step, once for the television, after a first run's library question: as in the Samsung app.
+/// The language step, once for each profile, after a first run's library question: as in the Samsung app.
 pub(super) fn ask_languages() {
     let session = plx_plex::plex::session::peek();
     let p = session.plx();
-    if p.langs_asked || !p.audio_lang[0].is_empty() || !p.sub_lang[0].is_empty() { return }
-    write(|p, _| p.langs_asked = true, 0);
+    if p.langs_asked { return }
+    // from Automatic, which Back on a list then keeps
+    write(|p, _| (p.langs_asked, p.audio_lang, p.sub_lang) = (true, Default::default(), Default::default()), 0);
     langs::open(PlxPrefs::LANGS.iter().map(|&code| (code, if code.len() < 2 || code == "off" { String::new() } else { plx_plex::plex::languages::label(code).to_string() })).collect());
 }
 

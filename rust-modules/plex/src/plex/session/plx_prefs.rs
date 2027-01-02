@@ -36,6 +36,21 @@ pub struct PlxPrefs {
     /// Files whose audio (`a146768`, the part's number) or subtitle (`s...`) was picked by hand: the languages above leave
     /// those alone. Newest last.
     pub picked: Vec<String>,
+    /// The languages above (and `langs_asked`) are each profile's own: they are `owner`'s here, the others' wait in `profiles`, and one
+    /// that has none yet starts from `base`, what the television had before profiles had their own. See [`PlxPrefs::seat`].
+    pub owner: String,
+    pub base: Option<ProfileLangs>,
+    pub profiles: std::collections::BTreeMap<String, ProfileLangs>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProfileLangs {
+    pub audio_lang: [String; 2],
+    pub anime_lang: [String; 2],
+    pub sub_lang: [String; 2],
+    pub first_langs: Vec<String>,
+    pub asked: bool,
 }
 
 impl PlxPrefs {
@@ -44,6 +59,21 @@ impl PlxPrefs {
     pub const LANGS: [&'static str; 12] = ["", "off", "en", "es", "fr", "de", "it", "pt", "ja", "ko", "zh", "ru"];
     pub const LANG_FROM: usize = 2;
     const PICKED_MAX: usize = 500;
+
+    fn langs(&self) -> ProfileLangs {
+        ProfileLangs { audio_lang: self.audio_lang.clone(), anime_lang: self.anime_lang.clone(), sub_lang: self.sub_lang.clone(),
+            first_langs: self.first_langs.clone(), asked: self.langs_asked }
+    }
+
+    /// Profile `uid` sits down: its languages take the place of the one before.
+    pub fn seat(&mut self, uid: &str) {
+        if self.owner == uid { return; }
+        let current = self.langs();
+        if self.owner.is_empty() { self.base.get_or_insert(current); } else { self.profiles.insert(self.owner.clone(), current); }
+        let next = self.profiles.get(uid).or(self.base.as_ref()).cloned().unwrap_or_else(|| Self::default().langs());
+        ProfileLangs { audio_lang: self.audio_lang, anime_lang: self.anime_lang, sub_lang: self.sub_lang, first_langs: self.first_langs, asked: self.langs_asked } = next;
+        self.owner = uid.to_owned();
+    }
 
     pub fn was_picked(&self, half: char, part: &str) -> bool {
         self.picked.iter().any(|p| p.strip_prefix(half) == Some(part))
@@ -84,6 +114,9 @@ impl PlxPrefs {
             sub_lang: pair("sub_lang"),
             first_langs: list("first_langs").unwrap_or(d.first_langs),
             picked: list("picked").unwrap_or_default(),
+            owner: v.get("owner").and_then(Value::as_str).unwrap_or_default().to_owned(),
+            base: v.get("base").and_then(|b| serde_json::from_value(b.clone()).ok()),
+            profiles: v.get("profiles").and_then(|p| serde_json::from_value(p.clone()).ok()).unwrap_or_default(),
         }
     }
 }
@@ -92,7 +125,8 @@ impl Default for PlxPrefs {
     fn default() -> Self {
         Self { theme: "netflix".into(), hero_seconds: 8, background: None, hide_spoilers: false, watchlist: true, cast_on_server: false, friends_activity: true, group_editions: true, news_seen: 0, langs_asked: false,
             audio_lang: Default::default(), anime_lang: Default::default(), sub_lang: Default::default(),
-            first_langs: vec!["en".into(), "es".into()], picked: Vec::new() }
+            first_langs: vec!["en".into(), "es".into()], picked: Vec::new(),
+            owner: String::new(), base: None, profiles: Default::default() }
     }
 }
 
@@ -108,6 +142,20 @@ pub(super) fn is_default_plx(p: &PlxPrefs) -> bool {
 mod tests {
     use super::super::{Preferences, Session};
     use super::*;
+
+    #[test]
+    fn each_profile_keeps_its_own_languages() {
+        let mut p = PlxPrefs { audio_lang: ["en".into(), "".into()], ..PlxPrefs::default() };
+        p.seat("a");
+        assert_eq!(p.audio_lang[0], "en", "what the television had");
+        p.audio_lang[0] = "ja".into();
+        p.seat("b");
+        assert_eq!((p.audio_lang[0].as_str(), p.langs_asked), ("en", false));
+        p.seat("a");
+        assert_eq!(p.audio_lang[0], "ja");
+        let read = PlxPrefs::read(&serde_json::to_value(&p).unwrap());
+        assert_eq!(read, p);
+    }
 
     #[test]
     fn old_files_load_and_a_bad_field_costs_only_itself() {
